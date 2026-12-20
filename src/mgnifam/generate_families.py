@@ -310,7 +310,9 @@ def run_initial_msa(
         if sequence is not None:
             sequences.append(
                 pyfamsa.Sequence(
-                    id=encode_record_name(member).encode(), sequence=sequence.seq.encode()
+                    id=encode_record_name(member).encode(),
+                    # pyfamsa rejects U, O and J. Later rounds realign the original residues.
+                    sequence=re.sub("[UOJ]", "X", sequence.seq).encode(),
                 )
             )
     if not sequences:
