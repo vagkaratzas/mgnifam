@@ -1162,6 +1162,36 @@ def test_clean_run_returns_and_discard_reasons_are_legitimate(
     assert "crashed=0" in (output / "chunk.log").read_text()
 
 
+@pytest.mark.parametrize("residue", ["U", "O", "J"])
+def test_residues_pyfamsa_rejects_still_give_a_family(tmp_path: Path, residue: str) -> None:
+    """Selenoproteins must cluster like any other protein and keep their residue on output."""
+    sequences = {
+        "p1": "MSFCSFFGGEVFQNHFEPGVYVCAKCGYELFSSRSKYAHSSPWPAFTETIHADSVAKRPEHNRSEALKVSCGKCGNGLG"
+        "HEFLNDGPKPGQSRFUIFSSSLKFVPKGKETSASQGH",
+        "p2": "MDFCSFDGGAVFKYLGGPGVMVCLKCGYETFSSRPGYAHSSPWPAFWETIHHDSVAKRPAHNRWEALKVHCGKCGQGLG"
+        "HEFLYDGPHPGQSQEUIFSSSLKCGVMGKETSYSQGH",
+        "p3": "MSFCSFFGGFVFQNHDEPGVYVCCKCGAELFWSGSEYAHSSPWPAMAETIHADMVAHRPEHNRHEDLRWSCGKCGNGLG"
+        "HEFLNDGPKPGASRDUIANSSTKFVPFGKETTASHGC",
+    }
+    sequences = {name: seq.replace("U", residue) for name, seq in sequences.items()}
+    fasta = tmp_path / "db.fa"
+    fasta.write_text("".join(f">{name}\n{seq}\n" for name, seq in sequences.items()))
+    clusters = tmp_path / "clusters.tsv"
+    clusters.write_text("".join(f"p1\t{name}\n" for name in sequences))
+
+    output = run_pipeline(tmp_path / "run", cli_args(clusters, fasta))
+
+    assert csv_rows(output / "chunk_discarded.csv", gf.DISCARDED_HEADER) == []
+    for kind in ("seed_msa", "full_msa"):
+        (path,) = (output / kind).glob("*.sto.gz")
+        with pyhmmer.easel.MSAFile(path) as msa_file:
+            msa = msa_file.read()
+        rows = zip(msa.names, msa.alignment, strict=True)
+        assert {name: row.replace("-", "").replace(".", "").upper() for name, row in rows} == (
+            sequences
+        )
+
+
 def test_console_script_returns_three_after_a_contained_family_crash(
     tmp_path: Path,
     fixture_directory: Path,

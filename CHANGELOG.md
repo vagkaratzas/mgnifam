@@ -13,6 +13,16 @@ dependency versions pinned in `uv.lock` (`uv sync --frozen`). Installing from Py
 pyhmmer, pyfamsa and pytrimal within their declared ranges instead, and a different
 resolution may change results.
 
+## [Unreleased]
+
+### Fixed
+
+- A cluster with a member containing selenocysteine (`U`), pyrrolysine (`O`) or the
+  ambiguity code `J` no longer fails with an internal error, which lost that family and made
+  the chunk exit `3`. These letters are treated as `X` in the cluster's first alignment only;
+  the written alignments and sequences keep the original letters. Other clusters are
+  unaffected.
+
 ## [4.1.0] - 2026/11/05
 
 ### Added
