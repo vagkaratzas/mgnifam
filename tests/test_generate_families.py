@@ -278,7 +278,7 @@ def test_soft_masked_fasta_is_normalised_at_the_fetch_boundary(tmp_path: Path) -
     chunk down at emit time -- after the searches had already been paid for.
     """
     masked = tmp_path / "masked.fa"
-    masked.write_text(">prot_101_117\nmktaylaagivgqqqqq\n")
+    masked.write_text(">prot/101-117\nmktaylaagivgqqqqq\n")
     index = tmp_path / "masked.ssi"
     gf.build_ssi_index(masked, index)
 
@@ -287,9 +287,9 @@ def test_soft_masked_fasta_is_normalised_at_the_fetch_boundary(tmp_path: Path) -
         pyhmmer.easel.SequenceFile(masked, digital=False, index=reader) as handle,
     ):
         sequences = gf.IndexedSequences(handle)
-        assert sequences.get("prot_101_117") == gf.Sequence("prot_101_117", "MKTAYLAAGIVGQQQQQ")
+        assert sequences.get("prot/101-117") == gf.Sequence("prot/101-117", "MKTAYLAAGIVGQQQQQ")
         # The alignment row is upper case with an insert column; it must still resolve.
-        assert gf.parse_protein_name("prot_101_117", "MKTAY-laa", sequences) == "prot/101-108"
+        assert gf.parse_protein_name("prot%2F101-117", "MKTAY-laa", sequences) == "prot/101-108"
 
 
 def test_indexed_sequences_read_each_name_once_until_cleared() -> None:
@@ -391,16 +391,18 @@ def test_parse_protein_name_resolves_repeats_within_their_envelope() -> None:
     repeat = "MKVLAAGIVG"
     # 101..130 is 30 residues, which is what the record holds: `split_slice_name` only
     # reads a name as a slice when its bounds span the record exactly.
-    store = FakeSequences({"prot_101_130": f"{repeat}QQQQQ{repeat}QQQQQ"})
+    store = FakeSequences({"prot/101-130": f"{repeat}QQQQQ{repeat}QQQQQ"})
 
-    first = gf.parse_protein_name("prot_101_130/1_10", repeat, store)
-    second = gf.parse_protein_name("prot_101_130/16_25", repeat, store)
+    first = gf.parse_protein_name("prot%2F101-130/1_10", repeat, store)
+    second = gf.parse_protein_name("prot%2F101-130/16_25", repeat, store)
 
     assert (first, second) == ("prot/101-110", "prot/116-125")
 
     # Gap characters are stripped, and a row shorter than its record still gets coordinates
     # -- legacy truncated this name to the bare accession to fit the old name column.
-    assert gf.parse_protein_name("prot_101_130", f"-{repeat[1:]}...QQQQQ", store) == "prot/102-115"
+    assert (
+        gf.parse_protein_name("prot%2F101-130", f"-{repeat[1:]}...QQQQQ", store) == "prot/102-115"
+    )
 
     # A row spanning the whole of an unsliced record keeps the bare accession, which
     # `family_metadata` records as region "-".
@@ -408,39 +410,25 @@ def test_parse_protein_name_resolves_repeats_within_their_envelope() -> None:
     assert gf.parse_protein_name("prot", repeat, whole) == "prot"
 
     with pytest.raises(ValueError, match="not in its envelope"):
-        gf.parse_protein_name("prot_101_130/1_10", "WWWWWWWWWW", store)
+        gf.parse_protein_name("prot%2F101-130/1_10", "WWWWWWWWWW", store)
 
 
-def test_underscores_in_protein_names_are_not_mistaken_for_slice_bounds() -> None:
-    """A protein name may contain underscores; only real slice bounds may be stripped.
-
-    Three names the three-field `split("_")` test got wrong. Each was reported by a user
-    running the tool on a database whose accessions are not bare MGnifams integers.
-    """
+def test_underscore_names_are_never_read_as_slices() -> None:
+    """`<prefix>_<int>_<int>` is an ordinary protein ID, even when its length fits by chance."""
     repeat = "MKVLAAGIVG"
 
-    # A slice of a protein whose own name contains underscores. Legacy kept only the first
-    # field, renaming every row of the family to `contig`.
-    sliced = FakeSequences({"contig_1_gene_2_88_117": f"{repeat}QQQQQ{repeat}QQQQQ"})
-    assert (
-        gf.parse_protein_name("contig_1_gene_2_88_117/16_25", repeat, sliced)
-        == "contig_1_gene_2/103-112"
-    )
+    # 180 - 61 + 1 and 120 - 1 + 1 are both the 120 residues held.
+    residues = repeat * 12
+    for name in ("BU_61_180", "BU_1_120", "contig_1_gene_2_61_180", "contig_1_gene_x"):
+        store = FakeSequences({name: residues})
+        assert gf.parse_protein_name(name, residues, store) == name
+        assert gf.parse_protein_name(name, repeat, store) == f"{name}/1-10"
+        assert gf.split_slice_name(name, len(residues)) is None
 
-    # Non-numeric trailing fields are not bounds. This reached `int()` and raised, and
-    # `family_guard` recorded the whole family as an internal-error discard.
-    named = FakeSequences({"contig_1_gene_x": f"{repeat}QQQQQ"})
-    assert gf.parse_protein_name("contig_1_gene_x", repeat, named) == "contig_1_gene_x/1-10"
-    assert gf.parse_protein_name("contig_1_gene_x", f"{repeat}QQQQQ", named) == "contig_1_gene_x"
-
-    # Numeric trailing fields that do not span the record are part of the name, not bounds.
-    # 34 - 12 + 1 is 23; the record is 15 residues, so `scaffold_12_34` is a whole protein.
-    coincidental = FakeSequences({"scaffold_12_34": f"{repeat}QQQQQ"})
-    assert gf.parse_protein_name("scaffold_12_34", repeat, coincidental) == "scaffold_12_34/1-10"
-
-    # The span test is the whole disambiguator: same name, and now the bounds do fit.
-    real_slice = FakeSequences({"scaffold_12_34": f"{repeat}{repeat}QQQ"})
-    assert gf.parse_protein_name("scaffold_12_34", repeat, real_slice) == "scaffold/12-21"
+    # The same bounds after a slash do name a region.
+    sliced = FakeSequences({"BU/61-180": residues})
+    assert gf.parse_protein_name("BU%2F61-180", residues, sliced) == "BU/61-180"
+    assert gf.parse_protein_name("BU%2F61-180", repeat, sliced) == "BU/61-70"
 
 
 def test_slash_bearing_names_keep_their_identity_and_round_trip_their_coordinates() -> None:
@@ -458,12 +446,7 @@ def test_slash_bearing_names_keep_their_identity_and_round_trip_their_coordinate
     repeat = "MKVLAAGIVG"
     record = f"{repeat}QQQQQ{repeat}QQQQQ"  # 30 residues, spanned by bounds 101..130
 
-    # Both slice spellings name the same protein at the same coordinates.
-    underscore = FakeSequences({"3387826881_101_130": record})
     slashed = FakeSequences({"3387826881/101-130": record})
-    assert (
-        gf.parse_protein_name("3387826881_101_130/1_10", repeat, underscore) == "3387826881/101-110"
-    )
     assert (
         gf.parse_protein_name("3387826881%2F101-130/1_10", repeat, slashed) == "3387826881/101-110"
     )
@@ -990,9 +973,9 @@ def test_cpus_and_sanity_anchors(
     ]
     metadata = csv_rows(baseline_output / "chunk_metadata.csv", gf.METADATA_HEADER)
     assert [line.split(",")[4].strip('"') for line in metadata] == [
-        "782510898",
-        "5761513631",
-        "1446399400",
+        "782510898_278_395",
+        "5761513631_863_970",
+        "1446399400_1_131",
     ]
     # Families 2 and 3 recruit nothing new on their second pass. Family 3 only started
     # converging once clip_ends stopped discarding a column of its model (CHANGELOG 1.0.0).
@@ -1025,7 +1008,11 @@ def test_batch_size_invariance(
             (line.split(",")[4], line.split(",", 1)[0])
             for line in csv_rows(output / "chunk_metadata.csv", gf.METADATA_HEADER)
         ]
-        assert mapping == [('"782510898"', "1"), ('"5761513631"', "2"), ('"1446399400"', "3")]
+        assert mapping == [
+            ('"782510898_278_395"', "1"),
+            ('"5761513631_863_970"', "2"),
+            ('"1446399400_1_131"', "3"),
+        ]
 
 
 def test_determinism_across_hash_seeds(
