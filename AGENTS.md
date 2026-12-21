@@ -110,10 +110,12 @@ diff against the legacy baseline, expect every model to be one match state wider
 `split_slice_name()` is another deliberate divergence. Legacy recovered a slice's
 parent protein with `split("_")` on exactly three fields, which truncated any protein
 name that itself contains underscores, raised on non-numeric trailing fields, and
-invented coordinates for a name like `scaffold_12_34`. It now splits from the right and
-accepts the trailing two fields as bounds only if they span the record exactly. On a
-database of bare MGnifams integer accessions the two agree on every record — the span
-test holds for every real slice — so this changes no output for the reference data.
+invented coordinates for a name like `scaffold_12_34`. Only `<base>/<start>-<end>` is a slice
+now, and only if it spans the record exactly. Do not bring the underscore form back, not even
+behind the span test: `BU_61_180` is also a normal protein ID and can fit by chance. A
+database of `<protein>_<start>_<end>` slices, such as the test fixtures, therefore gets
+coordinates within the slice. Guard:
+`test_underscore_names_are_never_read_as_slices`.
 
 Metadata uses that same span check on the emitted representative name. Never split at
 the first slash: `protein/v1,variant` is a whole protein, and sending its suffix into
