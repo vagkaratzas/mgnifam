@@ -37,6 +37,11 @@ resolution may change results.
   ```bash
   sed -E '/^>/ s/^>([^ ]+)_([0-9]+)_([0-9]+)( |$)/>\1\/\2-\3\4/' old.fasta > new.fasta
   ```
+- **The first seed alignment is end-clipped like every later one** (`--max_gap_occupancy`).
+  A few members much longer than the rest used to stretch the first model, so almost no
+  sequence covered `--recruit_hit_length_percentage` of it and the cluster was discarded.
+  Such clusters now give a family. This can change which families any cluster gives, and
+  their members.
 
 ### Fixed
 

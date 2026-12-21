@@ -86,7 +86,7 @@ of an error.
 | `--discard_min_starting_membership` | `0.9` | Discard a family if fewer than this fraction of the original cluster members are still recruited by the final model. |
 | `--max_seq_identity` | `0.8` | Redundancy cutoff when trimming a full MSA down to the next seed. |
 | `--max_seed_seqs` | `2000` | Cap on sequences kept in a seed MSA. |
-| `--max_gap_occupancy` | `0.5` | Trim columns off both **ends** of the seed MSA until one clears this occupancy. Interior columns are kept. |
+| `--max_gap_occupancy` | `0.5` | Trim columns off both **ends** of the seed MSA until one clears this occupancy, in every round, the first alignment included. Interior columns are kept. |
 | `--recruit_evalue_cutoff` | `0.001` | `hmmsearch` E-value threshold for recruiting new members. |
 | `--recruit_hit_length_percentage` | `0.9` | Minimum hit length as a fraction of the model length. |
 | `--fasta_index` | `<output_dir>/<fasta basename>.ssi` | Path to an Easel SSI index. Used exactly as given and never rebuilt; only the default path is built automatically. |

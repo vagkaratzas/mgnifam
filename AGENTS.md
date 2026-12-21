@@ -101,7 +101,10 @@ earlier decisions and must not be used to reverse them.
 
 There are two distinct clipping functions. `clip_env_ends()` reads the `#=GC RF` line and
 trims envelope overhangs from seed alignments. `clip_ends()` reads gap occupancy and runs
-after redundancy trimming. They are not interchangeable.
+after redundancy trimming. They are not interchangeable. `clip_ends()` also runs on the first
+alignment, which legacy left whole: without it a few long members stretch the first model past
+what an ordinary member can cover. Guard:
+`test_long_member_tails_do_not_stretch_the_first_model`.
 
 Legacy `clip_ends()` dropped the last column that passed the
 occupancy threshold, and reported a full span when no column passed. Both were fixed in
