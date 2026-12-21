@@ -1809,6 +1809,8 @@ def test_stats_file_matches_aggregates(v2_output: Path) -> None:
         "discarded": 2,
         "converged": 8,
         "crashed": 0,
+        "missing_members": 0,
+        "with_missing_members": 0,
     }
     assert stats["discard_reasons"] == dict(Counter(reasons))
     assert stats["histograms"] == {
@@ -1823,6 +1825,32 @@ def test_stats_file_matches_aggregates(v2_output: Path) -> None:
         assert int(row["consensus_length"]) == len(row["consensus_sequence"])
         with pyhmmer.easel.MSAFile(v2_output / "seed_msa" / f"v2_{row['family_id']}.sto.gz") as msa:
             assert int(row["seed_msa_size"]) == len(msa.read().names)
+
+
+def test_members_missing_from_the_fasta_are_reported(tmp_path: Path) -> None:
+    """Names in the wrong form discard a family with an ordinary reason, so say it aloud."""
+    fasta = tmp_path / "db.fa"
+    fasta.write_text(">p1\nMKVLAAGIVG\n>p2\nMKVLAAGIVG\n")
+    clusters = tmp_path / "clusters.tsv"
+    absent = [f"p{number}/1-9" for number in range(2, 6)]
+    clusters.write_text(
+        "".join(f"p1\t{name}\n" for name in ("p1", *absent)) + "p2\tp2\np2\tp1/1-9\n"
+    )
+
+    output = run_pipeline(tmp_path / "run", cli_args(clusters, fasta))
+
+    warnings = [
+        line.partition(" - WARNING - ")[2]
+        for line in (output / "chunk.log").read_text().splitlines()
+        if " - WARNING - " in line
+    ]
+    assert warnings == [
+        "family p1: 4 of 5 members not in the FASTA (p2/1-9, p3/1-9, p4/1-9, ...)",
+        "family p2: 1 of 2 members not in the FASTA (p1/1-9)",
+    ]
+    families = json.loads((output / "chunk_mgnifam_stats.json").read_text())["families"]
+    assert (families["missing_members"], families["with_missing_members"]) == (5, 2)
+    assert families["discarded"] == 2
 
 
 def test_empty_chunk_writes_an_all_zero_summary(
