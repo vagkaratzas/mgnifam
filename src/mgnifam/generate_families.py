@@ -616,38 +616,23 @@ def check_seed_membership(
 
 
 def split_slice_name(record_name: str, record_length: int) -> tuple[str, int] | None:
-    """Split a slice name into its parent protein and 1-based start.
+    """Split a `<base>/<start>-<end>` name into its parent protein and 1-based start.
 
-    Two spellings are accepted: `<protein>_<start>_<end>`, the original database form, and
-    `<base>/<start>-<end>`, the form this module emits. Supporting the second is what lets
-    a representatives FASTA from one release serve as the database for the next without
-    every one of its names being read as a whole protein at invented coordinates. `<base>`
-    keeps its slashes, so `3387826881/v1/356-472` is residue 356 of `3387826881/v1`.
+    This is the form this module emits, so a representatives FASTA from one release can
+    serve as the database for the next. `<base>` keeps its slashes, so
+    `3387826881/v1/356-472` is residue 356 of `3387826881/v1`.
 
     Returns None when `record_name` is not a slice, so the caller reads it as the name of
-    a whole protein.
+    a whole protein. That includes a suffix that does not span exactly as many residues as
+    the record holds.
 
-    The trailing two fields are slice bounds only if they are integers *and* they span
-    exactly as many residues as the record holds. That span test is what makes an
-    arbitrary protein name safe: without it a protein legitimately called `scaffold_12_34`
-    is read as a slice of `scaffold` and reported at invented parent coordinates. It costs
-    one `len()` on a string the caller has already fetched, and it holds for every slice in
-    the database -- a record named `<protein>_<start>_<end>` is that slice by construction.
-
-    Partitioning from the right rather than requiring `split("_")` to yield exactly three
-    fields: a protein whose own name contains underscores is still a slice
-    (`contig_1_gene_2_88_140`), and the three-field test truncated such a name to its first
-    field. A name whose trailing fields are not numeric (`contig_1_gene_x`) reached
-    `int()` and raised, which `family_guard` then recorded as an internal-error discard.
+    `<protein>_<start>_<end>` is never a slice: `BU_61_180` is also an ordinary protein ID,
+    and its length can match by chance, so nothing in the input tells the two apart.
     """
     slice_match = SLICE_SUFFIX.fullmatch(record_name)
-    if slice_match:
-        protein, start, end = slice_match.group(1), slice_match.group(2), slice_match.group(3)
-    else:
-        protein, _, end = record_name.rpartition("_")
-        protein, _, start = protein.rpartition("_")
-    if not protein or not start.isdigit() or not end.isdigit():
+    if not slice_match:
         return None
+    protein, start, end = slice_match.groups()
     if int(end) - int(start) + 1 != record_length:
         return None
     return protein, int(start)
@@ -660,12 +645,11 @@ def parse_protein_name(
 ) -> str:
     """Rename one encoded alignment row to external parent-protein coordinates.
 
-    Database records are themselves slices of a protein, named `<protein>_<start>_<end>`
-    or `<base>/<start>-<end>` with 1-based inclusive bounds -- see `split_slice_name`.
-    `mask_sequence` clips a record further to a hit
-    envelope and appends `/<env_from>_<env_to>`, relative to the record. Column trimming
-    (`clip_env_ends`, `clip_ends`, `run_pytrimal_reps`) then drops residues from either
-    end of the row, by a different amount per row, so the row's offset within its record
+    A database record may itself be a slice of a protein, named `<base>/<start>-<end>` with
+    1-based inclusive bounds -- see `split_slice_name`. `mask_sequence` clips a record
+    further to a hit envelope and appends `/<env_from>_<env_to>`, relative to the record.
+    Column trimming (`clip_env_ends`, `clip_ends`, `run_pytrimal_reps`) then drops residues
+    from either end of the row, by a different amount per row, so the row's offset within its record
     can only be recovered by locating its residues.
 
     The envelope bounds the search. Locating the residues in the whole record -- what the

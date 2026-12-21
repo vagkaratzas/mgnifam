@@ -8,7 +8,7 @@ recruits from the larger database and picks up every fix in the shared code path
 Re-deriving the same families by reconstructing a cluster TSV from `<chunk>_families.tsv`
 does not work, and fails quietly rather than loudly: those members are recorded in
 parent-protein coordinates (`<protein>/<start>-<end>`) while the FASTA holds fragments
-(`<protein>_<start>_<end>`), `run_initial_msa` skips unresolvable members silently, and
+under other names, `run_initial_msa` skips unresolvable members silently, and
 `check_seed_membership` divides by members that no longer exist in the new release. The
 stored HMMs are the state that route spends its first round reconstructing.
 

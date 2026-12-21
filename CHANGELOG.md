@@ -15,6 +15,21 @@ resolution may change results.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking: only `<protein>/<start>-<end>` names a slice of a protein.**
+  `<protein>_<start>_<end>` is now an ordinary protein name. It used to be read as a slice
+  whenever its numbers matched the sequence length, which can happen by chance: `BU_61_180`,
+  a protein of 120 residues, was reported as residues 61–180 of a protein `BU`.
+  If your FASTA holds slices named with underscores, rename them before clustering, so that
+  the cluster members match. Otherwise nothing fails, but coordinates are reported within the
+  slice instead of the protein. Use this only if every name ending in `_<int>_<int>` is a
+  slice:
+
+  ```bash
+  sed -E '/^>/ s/^>([^ ]+)_([0-9]+)_([0-9]+)( |$)/>\1\/\2-\3\4/' old.fasta > new.fasta
+  ```
+
 ### Fixed
 
 - A cluster with a member containing selenocysteine (`U`), pyrrolysine (`O`) or the

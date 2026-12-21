@@ -35,23 +35,19 @@ stream — and its sequence names must be unique.
 
 ## Sequence names
 
-A record that is a slice of a larger protein may say so in either of two spellings, and
-both are read identically:
+A record that is a slice of a larger protein says so in its name:
 
 | spelling | example | parent protein | region |
 |---|---|---|---|
-| `<protein>_<start>_<end>` | `3387826881_356_472` | `3387826881` | 356–472 |
 | `<base>/<start>-<end>` | `3387826881/356-472` | `3387826881` | 356–472 |
 
-The second is the form this tool *emits*, so `<chunk>_reps.fasta` from one release can be
+This is also the form this tool *emits*, so `<chunk>_reps.fasta` from one release can be
 used directly as the database for the next without its coordinates being lost. The base
 keeps any slashes it carries: `3387826881/v1/356-472` is region 356–472 of the protein
 `3387826881/v1`.
 
-Bounds are read as coordinates only if they span the record exactly. `scaffold_12_34`
-holding 15 residues is a whole protein named `scaffold_12_34`, not residues 12–34 of
-`scaffold`. Anything else is identity and is kept whole — `3387826881/356_472`,
-`3387826881/356`, `3387826881/v1` and `3387826881/356-472-243` are four distinct protein
+Bounds are read as coordinates only if they span the record exactly. Anything else is
+identity and is kept whole — `3387826881_356_472`, `3387826881/356_472`, `3387826881/356`, `3387826881/v1` and `3387826881/356-472-243` are five distinct protein
 names, none of them carrying a region.
 
 Any other character is allowed in a name, including further slashes. Names are never
