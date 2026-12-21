@@ -24,6 +24,7 @@ import io
 import json
 import logging
 import os
+import random
 import subprocess
 import sys
 from collections import Counter
@@ -555,7 +556,8 @@ def test_masked_and_literal_names_coexist_through_emission(
     ):
         indexed = gf.IndexedSequences(handle)
         family = gf.Family(names[0], names.copy())
-        family.initialise(indexed, 1)
+        # 0.0 clips nothing, so the seed keeps the whole of X.
+        family.initialise(indexed, 1, 0.0)
         family.hmm = gf.run_hmmbuild(family.seed_msa, "probe")
         family.qlen = 10
         family.records = [(name, 15 if name == "X" else 10, 1, 10) for name in names]
@@ -1774,6 +1776,37 @@ def test_clip_ends_is_identity_when_every_column_passes() -> None:
         ],
     )
     assert list(gf.clip_ends(msa, 0.5).alignment) == rows
+
+
+def test_long_member_tails_do_not_stretch_the_first_model(tmp_path: Path) -> None:
+    """One long member must not cost the others their family.
+
+    `hmmbuild` ignores the end gaps of rows far shorter than the alignment, so unclipped
+    tails become match states, and no ordinary member then covers enough of the model.
+    """
+    generator = random.Random(1)
+
+    def residues(length: int) -> str:
+        return "".join(generator.choices("ACDEFGHIKLMNPQRSTVWY", k=length))
+
+    core = residues(120)
+    members = {
+        f"p{number}": "".join(
+            residues(1) if generator.random() < 0.35 else residue for residue in core
+        )
+        for number in range(1, 11)
+    }
+    members["p10"] = residues(200) + members["p10"] + residues(200)
+    fasta = tmp_path / "long_member.fa"
+    fasta.write_text("".join(f">{name}\n{sequence}\n" for name, sequence in members.items()))
+    clusters = tmp_path / "clusters.tsv"
+    clusters.write_text("".join(f"p1\t{name}\n" for name in members))
+
+    output = run_pipeline(tmp_path / "run", cli_args(clusters, fasta))
+
+    assert csv_rows(output / "chunk_discarded.csv", gf.DISCARDED_HEADER) == []
+    families = (output / "chunk_families.tsv").read_text().splitlines()
+    assert {row.split("\t")[1].partition("/")[0] for row in families} == set(members)
 
 
 def histogram_of(values: object) -> dict[str, int]:

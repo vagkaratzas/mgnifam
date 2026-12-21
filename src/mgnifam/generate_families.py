@@ -760,7 +760,9 @@ class Family:
         self.records = []
         self.total_checked_sequences = set()
 
-    def initialise(self, indexed_sequences: IndexedSequences, cpus: int) -> None:
+    def initialise(
+        self, indexed_sequences: IndexedSequences, cpus: int, occupancy_threshold: float
+    ) -> None:
         """Build the first seed MSA from the cluster's own members.
 
         Discards on fewer than two sequences, which `hmmbuild` cannot model and which
@@ -772,6 +774,10 @@ class Family:
         sequence_count = len(self.seed_msa.names) if self.seed_msa is not None else 0
         if sequence_count < 2:
             self.discard("too few sequences before initial hmmbuild", sequence_count)
+            return
+        # As in later rounds: otherwise a few long members' tails end up in the first model.
+        clipped = clip_ends(self.seed_msa.textize(), occupancy_threshold)
+        self.seed_msa = clipped.digitize(ALPHABET)
 
     def advance(
         self, options: argparse.Namespace, indexed_sequences: IndexedSequences, round_number: int
@@ -1513,7 +1519,9 @@ def main(args: SequenceCollection[str] | None = None) -> None:
                                 ", ".join(missing[:3]),
                                 ", ..." if len(missing) > 3 else "",
                             )
-                        family.initialise(indexed_sequences, options.cpus)
+                        family.initialise(
+                            indexed_sequences, options.cpus, options.max_gap_occupancy
+                        )
 
                 for round_number in range(1, MAX_ROUNDS + 1):
                     running = [family for family in active if family.state is FamilyState.RUNNING]
