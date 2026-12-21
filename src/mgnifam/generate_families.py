@@ -295,12 +295,18 @@ class IndexedSequences:
         self.cache.clear()
 
 
+def missing_members(members: Iterable[str], indexed_sequences: IndexedSequences) -> list[str]:
+    """Return the cluster members that are not in the FASTA."""
+    return [name for name in members if indexed_sequences.get(name, missing_ok=True) is None]
+
+
 def run_initial_msa(
     members: Iterable[str], indexed_sequences: IndexedSequences, cpus: int
 ) -> pyhmmer.easel.DigitalMSA | None:
     """Align a cluster's members into its first seed MSA, or None if none were found.
 
-    Members absent from the FASTA are skipped rather than raising, matching legacy.
+    Members absent from the FASTA are skipped rather than raising, matching legacy; `main`
+    warns about them.
     Everywhere else a missing name is an error, because it can only come from a hit
     the database itself produced.
     """
@@ -1321,11 +1327,18 @@ def stats_header(
     }
 
 
-def generate_stats(root: Path, options: argparse.Namespace, crashed: int) -> dict[str, object]:
+def generate_stats(
+    root: Path,
+    options: argparse.Namespace,
+    crashed: int,
+    missing_count: int,
+    families_with_missing: int,
+) -> dict[str, object]:
     """Summarise a completed chunk by reading its own aggregates back.
 
     Read back rather than counted in the loop, so the summary cannot disagree with the
-    CSVs, and so nothing new crosses the containment boundaries in `emit_family`.
+    CSVs, and so nothing new crosses the containment boundaries in `emit_family`. The
+    missing members are the exception: no CSV records them.
     """
     chunk = options.chunk_id
     with (root / f"{chunk}_metadata.csv").open(newline="", encoding="utf-8") as handle:
@@ -1340,6 +1353,8 @@ def generate_stats(root: Path, options: argparse.Namespace, crashed: int) -> dic
         "discarded": discarded,
         "converged": sum(converged),
         "crashed": crashed,
+        "missing_members": missing_count,
+        "with_missing_members": families_with_missing,
     }
     payload["discard_reasons"] = dict(sorted(reasons.items()))
     payload["histograms"] = metadata_histograms(root / f"{chunk}_metadata.csv")
@@ -1491,6 +1506,8 @@ def main(args: SequenceCollection[str] | None = None) -> None:
             success_count = 0
             processed = 0
             crashed = 0
+            missing_count = 0
+            families_with_missing = 0
             for batch_number, batch in enumerate(
                 # strict=False: the last wave is short whenever the cluster count is not a
                 # multiple of the batch size, which is the normal case, not an error.
@@ -1500,6 +1517,18 @@ def main(args: SequenceCollection[str] | None = None) -> None:
                 active = [Family(representative, members) for representative, members in batch]
                 for family in active:
                     with family_guard(family, logger, "initialisation"):
+                        missing = missing_members(family.members, indexed_sequences)
+                        if missing:
+                            missing_count += len(missing)
+                            families_with_missing += 1
+                            logger.warning(
+                                "family %s: %d of %d members not in the FASTA (%s%s)",
+                                family.representative,
+                                len(missing),
+                                len(family.members),
+                                ", ".join(missing[:3]),
+                                ", ..." if len(missing) > 3 else "",
+                            )
                         family.initialise(indexed_sequences, options.cpus)
 
                 for round_number in range(1, MAX_ROUNDS + 1):
@@ -1599,7 +1628,10 @@ def main(args: SequenceCollection[str] | None = None) -> None:
             time.monotonic() - started,
         )
         # Last, and only on the completed path: its presence means the output is consumable.
-        write_stats(stats_path, generate_stats(root, options, crashed))
+        write_stats(
+            stats_path,
+            generate_stats(root, options, crashed, missing_count, families_with_missing),
+        )
         if crashed:
             raise SystemExit(EXIT_CRASHED_FAMILIES)
     except ChunkCorrupted:

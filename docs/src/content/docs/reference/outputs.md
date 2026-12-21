@@ -73,9 +73,10 @@ stopped:
 ## MultiQC
 
 Every completed run (exit `0` or `3`) writes one `<chunk>_mgnifam_stats.json`: counts of
-families in, successful, discarded, converged and crashed; discard reasons; and
-`{value: count}` histograms of seed-MSA size, full-MSA size, model length and
-representative length. It is read back from
+families in, successful, discarded, converged and crashed; cluster members not in the FASTA
+(`missing_members`) and the families that have any (`with_missing_members`); discard reasons;
+and `{value: count}` histograms of seed-MSA size, full-MSA size, model length and
+representative length. Apart from the missing members, it is read back from
 the chunk's own CSVs, so it never disagrees with them. One chunk is one MultiQC sample, and
 MultiQC merges a pipeline's chunks into one report.
 

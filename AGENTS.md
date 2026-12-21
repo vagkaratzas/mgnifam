@@ -69,7 +69,8 @@ first read, so keep misses and mismatches out of the memo. Guard:
 its shape is a contract: bump `STATS_SCHEMA_VERSION` on any breaking change. Four rules:
 
 - **Derived, never counted.** It is built by reading the chunk's closed aggregate CSVs
-  back, after the writer `ExitStack` exits. Do not thread counters through `emit_family`
+  back, after the writer `ExitStack` exits. `crashed` and the two missing-member counts are
+  the exceptions, taken in `main`'s loop. Do not thread counters through `emit_family`
   or `Family`; that would put new state across the containment boundaries above.
   `update_families` reads its delta CSV, and its stats path sits in
   `validate_output_paths` like every other aggregate.

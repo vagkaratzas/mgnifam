@@ -15,6 +15,14 @@ resolution may change results.
 
 ## [Unreleased]
 
+### Added
+
+- **`generate_families` reports cluster members that are not in the FASTA.** They are still
+  skipped, but the log now has one `WARNING` per affected family, with the count and the first
+  three names, and `<chunk>_mgnifam_stats.json` gains `families.missing_members` and
+  `families.with_missing_members`. Names in the wrong form used to discard families without any
+  sign that the input was at fault. No family changes.
+
 ### Fixed
 
 - A cluster with a member containing selenocysteine (`U`), pyrrolysine (`O`) or the
