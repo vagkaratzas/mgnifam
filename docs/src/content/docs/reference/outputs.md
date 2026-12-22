@@ -15,8 +15,8 @@ One file per family, so one directory each:
 |---|---|
 | `seed_msa/<chunk>_<id>.sto.gz` | seed alignment |
 | `full_msa/<chunk>_<id>.sto.gz` | full alignment |
-| `hmm/<chunk>_<id>.hmm.gz` | the family model |
-| `rf/<chunk>_<id>.txt` | reference-annotation line |
+| `hmm/<chunk>_<id>.hmm.gz` | the family model: the one whose search found the members |
+| `rf/<chunk>_<id>.txt` | reference-annotation line of the seed alignment: `x` marks the model's match columns |
 
 One file per chunk, so flat in the output root:
 

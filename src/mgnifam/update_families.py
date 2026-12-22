@@ -21,7 +21,7 @@ Three things shape this module, and each was a decision rather than an accident:
 2. **Round 1 searches with the loaded model, not one built from a seed.** A seed cannot be
    recovered from an HMM, and refine mode does not need one: round 1 can never converge
    (`Family.total_checked_sequences` starts empty), so `advance` always produces the seed
-   the later rounds and the final hand build require.
+   the later rounds build from and the output publishes.
 
 3. **The starting membership is round 1's own recruits.** There is no cluster to score a
    refined family against, so the trusted old model's first-round recruitment becomes the
@@ -573,12 +573,8 @@ def main(args: SequenceCollection[str] | None = None) -> None:
                 for family in active:
                     with family_guard(family, logger, "the exit branch"):
                         family.finish(options, indexed_sequences)
-                for family, (_, loaded_hmm) in zip(active, batch, strict=True):
+                for family in active:
                     name = family.representative
-                    # Under --skip_refine the model is unchanged, so the one that was
-                    # searched with is written out; re-serialising it rather than copying
-                    # the input file is what drops a legacy DATE/COM stamp.
-                    final_hmm = loaded_hmm if options.skip_refine else None
                     emitted = False
                     with family_guard(family, logger, "artifact writing"):
                         success_count = emit_family(
@@ -588,7 +584,6 @@ def main(args: SequenceCollection[str] | None = None) -> None:
                             writers,
                             family_name=name,
                             family_id=name,
-                            final_hmm=final_hmm,
                             delta_row=delta_row(deltas[name], family),
                         )
                         emitted = True

@@ -3,8 +3,8 @@
 
 Each cluster becomes a candidate family: build an HMM from its seed alignment, search
 the whole database for new members, re-align, repeat. A family converges when a round
-recruits nothing new, or is forced out after three rounds; either way it exits through
-a final hand-architecture build. Clusters that fail a length, membership or
+recruits nothing new, or is forced out after three rounds; either way the model of its
+last search is the one published. Clusters that fail a length, membership or
 sequence-count check are discarded.
 
 Four invariants shape the design, and breaking any of them reintroduces a bug:
@@ -349,22 +349,20 @@ def run_initial_msa(
     return pyfamsa_to_pyhmmer(alignment)
 
 
-def run_hmmbuild(
-    seed_msa: pyhmmer.easel.DigitalMSA, name: str, *, hand: bool = False
-) -> pyhmmer.plan7.HMM:
+def run_hmmbuild(seed_msa: pyhmmer.easel.DigitalMSA, name: str) -> pyhmmer.plan7.HMM:
     """Build an HMM from a seed alignment, naming it `name`.
 
-    `hand=True` takes the match-state architecture from the alignment's RF line instead
-    of inferring it, and is used only for the final model of a successful family.
+    The build also writes the model's match columns into the RF line of `seed_msa`.
 
-    `Builder` requires a named MSA. The name does not affect the model, so intermediate
-    rounds may pass a placeholder; only the name of the final model is written out.
+    `Builder` requires a named MSA. The name does not affect the model, so callers pass a
+    placeholder; `emit_family` sets the published name.
     """
     seed_msa.name = name
-    architecture = "hand" if hand else "fast"
-    builder = pyhmmer.plan7.Builder(ALPHABET, architecture=architecture, seed=42)
+    builder = pyhmmer.plan7.Builder(ALPHABET, architecture="fast", seed=42)
     background = pyhmmer.plan7.Background(ALPHABET)
     hmm, _, _ = builder.build_msa(seed_msa, background)
+    # The builder copies the seed's incoming RF line, which marks the previous round's columns.
+    hmm.reference = "x" * hmm.M
     return hmm
 
 
@@ -812,8 +810,8 @@ class Family:
         The seed MSA the family carries out of this method is always the one that built
         the model `finish` and `emit_family` will use. Two branches keep that true:
 
-        * On convergence the seed MSA is left untouched, so the hand build sees the
-          alignment that produced the converged model.
+        * On convergence the seed MSA is left untouched, so it stays the alignment that
+          produced the converged model.
         * On `MAX_ROUNDS` the whole re-align/trim tail is skipped. Its only consumer is
           the next round's `hmmbuild`, and there is no next round. Running it anyway --
           as the legacy script did -- left the family carrying a seed one generation
@@ -998,7 +996,6 @@ def emit_family(
     *,
     family_name: str | None = None,
     family_id: str | int | None = None,
-    final_hmm: pyhmmer.plan7.HMM | None = None,
     delta_row: str | None = None,
 ) -> int:
     """Write a finished family's artifacts and return the new successful-family count.
@@ -1006,17 +1003,17 @@ def emit_family(
     Must be called once per family, in cluster-file order: `provisional_id` is derived
     from how many families succeeded before this one.
 
-    The four keyword arguments exist for `update_families`, which refreshes families that
-    already have names and models. Each defaults to exactly what this function did before
+    The model written is `family.hmm`, the one that found the members. A second build
+    from the same seed could differ from it, even with the same match columns.
+
+    The three keyword arguments exist for `update_families`, which refreshes families that
+    already have names. Each defaults to exactly what this function did before
     they existed, so `generate_families` is unaffected:
 
     * `family_name` / `family_id` override the rank-derived identity. An updated family
       keeps the name its model already carries, so its id is a string like `1_7` rather
       than an integer -- which is why the success return below is `success_count + 1` and
       not the id.
-    * `final_hmm` supplies the model instead of building one from the seed by hand. A
-      recruit-only update did not change the model, and re-deriving it would be a
-      different one.
     * `delta_row` is a preformatted line for `writers.family_delta`, committed on both
       exit paths beside the other shared appends.
 
@@ -1076,11 +1073,7 @@ def emit_family(
 
     seed_msa = family.seed_msa
     full_msa = cast(pyhmmer.easel.TextMSA, family.full_msa)
-    # No size guard: round 1 can never converge, so every seed reaching here came from a
-    # `run_pytrimal_reps` that passed `advance`'s `<= 2` check and `hmmbuild` cannot hit
-    # eslEMEM. A guard would have to record a discard, and discards are results.
-    if final_hmm is None:
-        final_hmm = run_hmmbuild(cast(pyhmmer.easel.DigitalMSA, seed_msa), family_name, hand=True)
+    final_hmm = cast(pyhmmer.plan7.HMM, family.hmm)
     final_hmm.name = family_name
     # Builder stamps DATE from the wall clock and COM from sys.argv. Both are serialised
     # into the HMM, and DATE is formatted through the locale. Dropping them is what makes

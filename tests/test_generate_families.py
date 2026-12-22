@@ -365,6 +365,11 @@ def text_msa(names: list[str], sequences: list[str], reference: str) -> pyhmmer.
     return msa
 
 
+def tiny_hmm() -> pyhmmer.plan7.HMM:
+    seed = text_msa(["a", "b"], ["AAAA", "AAAT"], "xxxx").digitize(gf.ALPHABET)
+    return gf.run_hmmbuild(seed, "tiny")
+
+
 def test_clip_env_ends_preserves_interior_insert_columns() -> None:
     msa = text_msa(["a", "b"], ["ABCDEFGHIJKL", "ABCDEFGHIJKL"], "...xx.xxx...")
     clipped = gf.clip_env_ends(msa)
@@ -581,9 +586,9 @@ def test_masked_and_literal_names_coexist_through_emission(
             family_metadata=io.StringIO(),
             family_representatives=io.StringIO(),
         )
-        # Initial FAMSA seeds have no RF line; emit that seed's model explicitly.
+        # Initial FAMSA seeds have no RF line, which emission requires.
         family.seed_msa.reference = "x" * len(family.seed_msa.textize().alignment[0])
-        assert gf.emit_family(family, 0, "probe", writers, final_hmm=family.hmm) == 1
+        assert gf.emit_family(family, 0, "probe", writers) == 1
         expected = {"X/1-10", *names} - {"X"}
         assert {
             row.split("\t")[1] for row in writers.refined_families.getvalue().splitlines()
@@ -679,6 +684,7 @@ def test_converged_discard_is_not_recorded(tmp_path: Path, monkeypatch: pytest.M
         state=gf.FamilyState.SUCCESSFUL,
         seed_msa=seed,
         full_msa=text_msa(["a", "b"], ["AAAA", "AAAT"], "xxxx"),
+        hmm=tiny_hmm(),
         full_msa_num_seqs=2,
         ever_converged=True,
     )
@@ -735,6 +741,7 @@ def test_csv_rows_round_trip_comma_and_quote_bearing_names(
         state=gf.FamilyState.SUCCESSFUL,
         seed_msa=text_msa([gf.encode_record_name(name)], ["AAAA"], "xxxx").digitize(gf.ALPHABET),
         full_msa=text_msa([gf.encode_record_name(name)], ["AAAA"], "xxxx"),
+        hmm=tiny_hmm(),
         full_msa_num_seqs=1,
     )
     assert gf.emit_family(successful, 0, "chunk", writers) == 1
@@ -785,6 +792,7 @@ def test_failed_artifact_write_leaves_no_row_in_the_shared_files(
         state=gf.FamilyState.SUCCESSFUL,
         seed_msa=text_msa(["a", "b"], ["AAAA", "AAAT"], "xxxx").digitize(gf.ALPHABET),
         full_msa=text_msa(["a", "b"], ["AAAA", "AAAT"], "xxxx"),
+        hmm=tiny_hmm(),
         full_msa_num_seqs=2,
         ever_converged=True,
     )
@@ -854,6 +862,7 @@ def test_failed_artifact_rollback_attempts_every_unlink_and_preserves_cause(
         state=gf.FamilyState.SUCCESSFUL,
         seed_msa=text_msa(["a", "b"], ["AAAA", "AAAT"], "xxxx").digitize(gf.ALPHABET),
         full_msa=text_msa(["a", "b"], ["AAAA", "AAAT"], "xxxx"),
+        hmm=tiny_hmm(),
         full_msa_num_seqs=2,
     )
 
@@ -915,6 +924,7 @@ def test_mismatched_full_msa_is_rejected_before_the_shared_appends(tmp_path: Pat
         state=gf.FamilyState.SUCCESSFUL,
         seed_msa=text_msa(["a", "b"], ["AAAA", "AAAT"], "xxxx").digitize(gf.ALPHABET),
         full_msa=full_msa,
+        hmm=tiny_hmm(),
         full_msa_num_seqs=2,
         ever_converged=True,
     )
@@ -1731,6 +1741,56 @@ def test_v2_full_tsv_end_to_end(
     for directory in gf.FAMILY_DIRECTORIES:
         assert len(list((v2_output / directory).iterdir())) == 12
     assert (v2_output / f"{v2_fasta.name}.ssi").is_file()
+
+
+def test_published_model_finds_the_published_members(
+    tmp_path: Path, fixture_directory: Path, v2_fasta: Path
+) -> None:
+    """The HMM on disk must be the model that recruited the family, not a second build.
+
+    HMM files hold rounded numbers, so a border can move by a residue in principle; on this
+    data none does. Runs with the default length limits, which keep all 14 families:
+    `v2_output` drops the one whose match columns moved in its last round.
+    """
+    clusters = fixture_directory / "mgnifams_v2.tsv"
+    gf.main(["-c", str(clusters), "-f", str(v2_fasta), "-n", "v2", "--output_dir", str(tmp_path)])
+    members: dict[str, set[str]] = {}
+    for line in (tmp_path / "v2_families.tsv").read_text().splitlines():
+        family_id, member = line.split("\t")
+        members.setdefault(f"v2_{family_id}", set()).add(member)
+    assert len(members) == 14
+
+    with pyhmmer.easel.SequenceFile(v2_fasta, digital=True, alphabet=gf.ALPHABET) as handle:
+        targets = handle.read_block()
+    lost = {}
+    for name, expected in members.items():
+        hmm_path = tmp_path / "hmm" / f"{name}.hmm.gz"
+        with pyhmmer.plan7.HMMFile(hmm_path) as handle:
+            hmm = handle.read()
+        (hits,) = pyhmmer.hmmer.hmmsearch([hmm], targets, cpus=1, E=0.001, seed=42)
+        found = set()
+        for hit in hits.reported:
+            parent, start = gf.split_slice_name(hit.name, hit.length) or (hit.name, 1)
+            for domain in hit.domains.reported:
+                bounds = (domain.env_from, domain.env_to)
+                whole = parent == hit.name and bounds == (1, hit.length)
+                region = f"/{bounds[0] + start - 1}-{bounds[1] + start - 1}"
+                found.add(hit.name if whole else parent + region)
+        if expected - found:
+            lost[name] = expected - found
+
+        # The seed, the full alignment and the model must agree on the match columns.
+        rows = [line.split() for line in gzip.decompress(hmm_path.read_bytes()).splitlines()]
+        seed_columns = [int(row[21]) for row in rows if len(row) == 26 and row[0].isdigit()]
+        with pyhmmer.easel.MSAFile(tmp_path / "seed_msa" / f"{name}.sto.gz") as handle:
+            seed_rf = handle.read().reference
+        with pyhmmer.easel.MSAFile(tmp_path / "full_msa" / f"{name}.sto.gz") as handle:
+            full_rf = handle.read().reference
+        assert (tmp_path / "rf" / f"{name}.txt").read_text() == seed_rf
+        assert [i for i, mark in enumerate(seed_rf, 1) if mark == "x"] == seed_columns
+        assert full_rf.count("x") == hmm.M
+        assert hmm.reference == "x" * hmm.M
+    assert lost == {}
 
 
 def test_output_dir_override(

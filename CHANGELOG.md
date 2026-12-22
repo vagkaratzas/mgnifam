@@ -51,6 +51,14 @@ resolution may change results.
   alignment ([#36](https://github.com/vagkaratzas/mgnifam/issues/36)). This works with glibc
   only, not on macOS or musl, and will be removed once pyfamsa ships
   [the fix](https://github.com/althonos/pyfamsa/issues/12).
+- **The published HMM was not always the model that found the members.** It was built a second
+  time for publishing, which could give slightly different numbers, so searching with it missed
+  a few of the family's own members or moved their borders. The model of the last search is now
+  published. The HMMs of some families change, and with them `consensus_sequence` in the
+  metadata; members, seed and full alignments of `generate_families` do not
+  ([#37](https://github.com/vagkaratzas/mgnifam/issues/37)). `update_families` without
+  `--skip_refine` is fixed in the same way; an update that starts from the changed models can
+  give other members.
 - A cluster with a member containing selenocysteine (`U`), pyrrolysine (`O`) or the
   ambiguity code `J` no longer fails with an internal error, which lost that family and made
   the chunk exit `3`. These letters are treated as `X` in the cluster's first alignment only;
