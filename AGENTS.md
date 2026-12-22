@@ -319,7 +319,10 @@ small helpers (`write_stats`, `configure_logger`, the name patterns), which it i
   per-family residues and proteins) is an integer, added in any order, so outputs do not
   depend on `--cpus`, `--worker_memory_mb`, how units or batches are cut, input order, or
   `PYTHONHASHSEED` (protein keys are blake2b, never `hash()`). Thresholds are `Fraction`s
-  compared as `num * q >= p * den`; never compare a float ratio. Guards:
+  compared as `num * q >= p * den`; never compare a float ratio.
+  The one float sum, a family's weighted degree for choosing the representative, is
+  `math.fsum`, so it does not depend on edge order. Guards:
+  `test_equal_families_tie_whatever_order_their_edges_are_added_in`,
   `test_random_inputs_match_a_position_set_oracle` (brute-force position sets),
   `test_outputs_do_not_depend_on_execution_settings`,
   `test_outputs_do_not_depend_on_the_hash_seed`.
@@ -345,7 +348,9 @@ small helpers (`write_stats`, `configure_logger`, the name patterns), which it i
   Validation errors exit 2 and leave a previous summary in place. Phase C removes the
   summary first and writes it last. The one exception is an exit-1 failure before Phase C:
   it removes a previous summary and copies the log out, so a stale result cannot pass for
-  this run's and the traceback survives scratch cleanup. Guards:
+  this run's and the traceback survives scratch cleanup. A failure to set up scratch removes
+  the summary too, but has no log to copy. Guards:
+  `test_failure_to_set_up_scratch_removes_the_summary`,
   `test_invalid_input_leaves_the_output_tree_alone`, `test_output_aliases_are_rejected`,
   `test_failure_while_writing_leaves_no_summary`,
   `test_failure_before_writing_removes_the_summary_and_keeps_the_log`.
