@@ -1,4 +1,5 @@
 import gzip
+import math
 import os
 import random
 import subprocess
@@ -100,11 +101,11 @@ def oracle(rows: FAMILY_ROWS, lengths: dict[str, int], chunk: str = "t", **flags
                 )
             if Fraction(i, union) >= clan_jaccard:
                 clan_edges.append((a, b, i / union))
-    degree: dict[str, float] = defaultdict(float)
-    for a, _, weight in clan_edges:
-        degree[a] += weight
-    for _, b, weight in clan_edges:
-        degree[b] += weight
+    weights: dict[str, list[float]] = defaultdict(list)
+    for a, b, weight in clan_edges:
+        weights[a].append(weight)
+        weights[b].append(weight)
+    degree = {family: math.fsum(values) for family, values in weights.items()}
     graph: dict[str, set[str]] = defaultdict(set)
     for a, b, _ in clan_edges:
         graph[a].add(b)
@@ -239,6 +240,16 @@ def test_clan_representative_ordering_and_exact_thresholds(tmp_path: Path) -> No
     assert edges(root)[("F", "G")][2] == "0.500000"
     _, strict = run(tmp_path, [tmp_path / "m.tsv"], "--clan_jaccard", "0.500001", out="strict")
     assert ("t_clan_3", "F", "True") not in clans(strict)
+
+
+def test_equal_families_tie_whatever_order_their_edges_are_added_in(tmp_path: Path) -> None:
+    # B and D are the same family, but adding their equal weights in edge order rounds apart.
+    rows = [("A", "p/1-3"), ("B", "p/1-5"), ("C", "p/1-4"), ("D", "p/1-5")]
+    code, root = run(tmp_path, [write_members(tmp_path / "m.tsv", rows)])
+    assert code == 0
+    assert [family for _, family, representative in clans(root) if representative == "True"] == [
+        "B"
+    ]
 
 
 def test_pair_orientation_does_not_follow_sweep_order(tmp_path: Path) -> None:
