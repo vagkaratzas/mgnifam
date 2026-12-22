@@ -28,8 +28,8 @@ Four invariants shape the design, and breaking any of them reintroduces a bug:
    `hmmbuild`, so on either exit -- convergence or `MAX_ROUNDS` -- it does not run.
    See `Family.advance`.
 
-Family ids are the 1-based rank among *successful* families in cluster-file order, so
-nothing may be written until a family's fate is known. See `emit_family`.
+Family ids are `<chunk>_<n>`, with `n` the 1-based rank among *successful* families in
+cluster-file order, so nothing may be written until a family's fate is known. See `emit_family`.
 """
 
 import argparse
@@ -1005,7 +1005,6 @@ def emit_family(
     writers: Writers,
     *,
     family_name: str | None = None,
-    family_id: str | int | None = None,
     delta_row: str | None = None,
 ) -> int:
     """Write a finished family's artifacts and return the new successful-family count.
@@ -1016,14 +1015,12 @@ def emit_family(
     The model written is `family.hmm`, the one that found the members. A second build
     from the same seed could differ from it, even with the same match columns.
 
-    The three keyword arguments exist for `update_families`, which refreshes families that
+    The two keyword arguments exist for `update_families`, which refreshes families that
     already have names. Each defaults to exactly what this function did before
     they existed, so `generate_families` is unaffected:
 
-    * `family_name` / `family_id` override the rank-derived identity. An updated family
-      keeps the name its model already carries, so its id is a string like `1_7` rather
-      than an integer -- which is why the success return below is `success_count + 1` and
-      not the id.
+    * `family_name` overrides the rank-derived `<chunk>_<n>`. An updated family keeps the
+      name its model already carries.
     * `delta_row` is a preformatted line for `writers.family_delta`, committed on both
       exit paths beside the other shared appends.
 
@@ -1058,8 +1055,6 @@ def emit_family(
     provisional_id = success_count + 1
     if family_name is None:
         family_name = f"{chunk}_{provisional_id}"
-    if family_id is None:
-        family_id = provisional_id
 
     if family.state is FamilyState.DISCARDED:
         # Under the same `ChunkCorrupted` boundary as the success path below. This append
@@ -1145,14 +1140,14 @@ def emit_family(
 
     try:
         if family.ever_converged:
-            writers.converged_families.write(f"{family_id}\n")
+            writers.converged_families.write(f"{family_name}\n")
         writers.successful_clusters.write(f"{family.representative}\n")
         # `names` are `str`: this MSA was built by `renumber_msa` out of `TextSequence`s. Only
         # pytrimal hands back `bytes`, and that is decoded in `pytrimal_to_pyhmmer`.
         for row_number, (sequence_name, row) in enumerate(
             zip(renumbered_full.names, renumbered_full.alignment, strict=True)
         ):
-            writers.refined_families.write(f"{family_id}\t{sequence_name}\n")
+            writers.refined_families.write(f"{family_name}\t{sequence_name}\n")
             if row_number == 0:
                 # Row 0 is the representative: the top hit's highest-scoring domain leads.
                 residues = re.sub(r"[.\-~]", "", row).upper()
@@ -1171,13 +1166,10 @@ def emit_family(
                 quoted_protein = protein.replace('"', '""')
                 converged = "" if family.ever_converged is None else family.ever_converged
                 writers.family_metadata.write(
-                    f"{family_id},{converged},{seed_msa_size},{family.full_msa_num_seqs},"
+                    f"{family_name},{converged},{seed_msa_size},{family.full_msa_num_seqs},"
                     f'"{quoted_protein}",{region},{len(residues)},{final_hmm.M},'
                     f"{residues},{final_hmm.consensus}\n"
                 )
-                # `family_name`, not a second `f"{chunk}_{id}"`: with a preserved name and
-                # an unrelated `--chunk_id` that reconstruction produced `9_1_7`, breaking
-                # identity in the one file that maps a representative back to its family.
                 writers.family_representatives.write(
                     f">{sequence_name}\t{family_name}\n{residues}\n"
                 )
@@ -1186,8 +1178,6 @@ def emit_family(
         raise ChunkCorrupted(
             f"shared output commit failed for family {family.representative}"
         ) from error
-    # Not `family_id`: that may be a preserved name like "1_7", and this return is the
-    # caller's running count of successes, not an identifier.
     return success_count + 1
 
 

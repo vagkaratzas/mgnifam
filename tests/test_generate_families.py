@@ -37,7 +37,7 @@ import pyfamsa
 import pyhmmer
 import pytest
 
-from mgnifam import __version__, cli
+from mgnifam import __version__, cli, compute_clans
 from mgnifam import generate_families as gf
 
 
@@ -697,7 +697,7 @@ def test_converged_discard_is_not_recorded(tmp_path: Path, monkeypatch: pytest.M
     )
     success_count = gf.emit_family(successful, success_count, "chunk", writers)
     assert success_count == 1
-    assert writers.converged_families.getvalue() == "1\n"
+    assert writers.converged_families.getvalue() == "chunk_1\n"
 
 
 @pytest.mark.parametrize(
@@ -1000,9 +1000,9 @@ def test_cpus_and_sanity_anchors(
     ]
     # Families 2 and 3 recruit nothing new on their second pass. Family 3 only started
     # converging once clip_ends stopped discarding a column of its model (CHANGELOG 1.0.0).
-    assert (baseline_output / "chunk_converged.txt").read_text() == "2\n3\n"
+    assert (baseline_output / "chunk_converged.txt").read_text() == "chunk_2\nchunk_3\n"
     # One representative per successful family, and ids are contiguous from 1.
-    assert [line.split(",")[0] for line in metadata] == ["1", "2", "3"]
+    assert [line.split(",")[0] for line in metadata] == ["chunk_1", "chunk_2", "chunk_3"]
 
 
 def test_batch_size_invariance(
@@ -1030,9 +1030,9 @@ def test_batch_size_invariance(
             for line in csv_rows(output / "chunk_metadata.csv", gf.METADATA_HEADER)
         ]
         assert mapping == [
-            ('"782510898_278_395"', "1"),
-            ('"5761513631_863_970"', "2"),
-            ('"1446399400_1_131"', "3"),
+            ('"782510898_278_395"', "chunk_1"),
+            ('"5761513631_863_970"', "chunk_2"),
+            ('"1446399400_1_131"', "chunk_3"),
         ]
 
 
@@ -1742,11 +1742,11 @@ def test_v2_full_tsv_end_to_end(
         if representative not in discarded_representatives
     ]
     assert (v2_output / "v2_converged.txt").read_text().splitlines() == [
-        str(family_id) for family_id in range(5, 13)
+        f"v2_{n}" for n in range(5, 13)
     ]
 
     metadata = csv_rows(v2_output / "v2_metadata.csv", gf.METADATA_HEADER)
-    assert [line.split(",", 1)[0] for line in metadata] == [str(i) for i in range(1, 13)]
+    assert [line.split(",", 1)[0] for line in metadata] == [f"v2_{n}" for n in range(1, 13)]
     assert len((v2_output / "v2_families.tsv").read_text().splitlines()) == 392
     for directory in gf.FAMILY_DIRECTORIES:
         assert len(list((v2_output / directory).iterdir())) == 12
@@ -1770,7 +1770,7 @@ def test_published_model_finds_the_published_members(
     members: dict[str, set[str]] = {}
     for line in (tmp_path / "v2_families.tsv").read_text().splitlines():
         family_id, member = line.split("\t")
-        members.setdefault(f"v2_{family_id}", set()).add(member)
+        members.setdefault(family_id, set()).add(member)
     assert len(members) == 14
 
     with pyhmmer.easel.SequenceFile(v2_fasta, digital=True, alphabet=gf.ALPHABET) as handle:
@@ -1809,6 +1809,32 @@ def test_published_model_finds_the_published_members(
         assert hmm.reference == "x" * hmm.M
     assert lost == {}
     assert weak == {}
+
+
+def test_two_chunks_never_share_a_family_id(
+    tmp_path: Path, fixture_directory: Path, v2_fasta: Path
+) -> None:
+    """`compute_clans` reads the family files of many chunks as one input."""
+    rows = (fixture_directory / "mgnifams_v2.tsv").read_text().splitlines(keepends=True)
+    representatives = list(dict.fromkeys(row.split("\t")[0] for row in rows))
+    members = []
+    for chunk, wanted in (("a", representatives[:4]), ("b", representatives[4:8])):
+        clusters = tmp_path / f"{chunk}.tsv"
+        clusters.write_text("".join(row for row in rows if row.split("\t")[0] in wanted))
+        output = tmp_path / "output"
+        arguments = ["-c", str(clusters), "-f", str(v2_fasta), "-n", chunk]
+        gf.main([*arguments, "--output_dir", str(output)])
+        members.append(str(output / f"{chunk}_families.tsv"))
+        ids = [f"{chunk}_{n}" for n in range(1, 5)]
+        metadata = csv_rows(output / f"{chunk}_metadata.csv", gf.METADATA_HEADER)
+        assert [line.split(",")[0] for line in metadata] == ids
+        assert set((output / f"{chunk}_converged.txt").read_text().splitlines()) <= set(ids)
+
+    compute_clans.main(
+        ["--members", *members, "--fasta_file", str(v2_fasta), "--output_dir", str(tmp_path)]
+    )
+    (summary,) = tmp_path.glob("*_summary.json")
+    assert json.loads(summary.read_text())["counts"]["families"] == 8
 
 
 def test_output_dir_override(
@@ -2014,7 +2040,7 @@ def test_stats_file_matches_aggregates(v2_output: Path) -> None:
         assert list(counts) == sorted(counts, key=int)
     for row in rows:
         assert int(row["consensus_length"]) == len(row["consensus_sequence"])
-        with pyhmmer.easel.MSAFile(v2_output / "seed_msa" / f"v2_{row['family_id']}.sto.gz") as msa:
+        with pyhmmer.easel.MSAFile(v2_output / "seed_msa" / f"{row['family_id']}.sto.gz") as msa:
             assert int(row["seed_msa_size"]) == len(msa.read().names)
 
 

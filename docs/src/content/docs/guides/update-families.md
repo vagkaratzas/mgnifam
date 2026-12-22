@@ -29,8 +29,8 @@ A family keeps the name its model carries in its `NAME` field — `1_7` stays `1
 releases, in the filenames *and* in every identity-bearing field inside the outputs. Two
 consequences:
 
-- `<chunk>_updated_metadata.csv`'s `family_id` column holds `1_7`, not a bare integer. That
-  differs from `generate_families`, whose ids are a rank.
+- `<chunk>_updated_metadata.csv`'s `family_id` column holds `1_7`, the id that
+  `generate_families` gave the family, even when `--chunk_id` is now something else.
 - Chunks sharing one output root **must own disjoint family names**. Nothing enforces it,
   because the names come from the input models rather than from `--chunk_id`.
 

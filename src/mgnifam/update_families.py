@@ -586,7 +586,6 @@ def main(args: SequenceCollection[str] | None = None) -> None:
                             options.chunk_id,
                             writers,
                             family_name=name,
-                            family_id=name,
                             delta_row=delta_row(deltas[name], family),
                         )
                         emitted = True
@@ -599,7 +598,6 @@ def main(args: SequenceCollection[str] | None = None) -> None:
                             options.chunk_id,
                             writers,
                             family_name=name,
-                            family_id=name,
                             delta_row=delta_row(deltas[name], family),
                         )
                 indexed_sequences.clear()
