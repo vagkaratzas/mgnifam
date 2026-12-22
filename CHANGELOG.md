@@ -56,7 +56,13 @@ resolution may change results.
   and exits with `2`. Rename such sequences in the FASTA and in the clusters file.
 - The documentation no longer says that `<chunk>_reps.fasta.gz` can be the next run's database
   as it is: two families can have the same representative, and repeated names are refused.
-- **The first seed alignment is end-clipped like every later one** (`--max_gap_occupancy`).
+- **Breaking: `--max_gap_occupancy` is now `--min_column_occupancy`,** in `generate_families`
+  and `update_families`, with no alias
+  ([#43](https://github.com/vagkaratzas/mgnifam/issues/43)). The old name read as a maximum
+  share of gaps, but the value is the share of rows with a residue that an outer column must
+  exceed. Only the name changes: pass the same number as before. The default of `0.5` and the
+  results stay the same. The stats file lists the value under the new name.
+- **The first seed alignment is end-clipped like every later one** (`--min_column_occupancy`).
   A few members much longer than the rest used to stretch the first model, so almost no
   sequence covered `--recruit_hit_length_percentage` of it and the cluster was discarded.
   Such clusters now give a family. This can change which families any cluster gives, and

@@ -188,7 +188,7 @@ def validate_inputs(options: argparse.Namespace) -> list[tuple[str, pyhmmer.plan
     for name in (
         "discard_min_starting_membership",
         "max_seq_identity",
-        "max_gap_occupancy",
+        "min_column_occupancy",
         "recruit_hit_length_percentage",
     ):
         if not 0 <= getattr(options, name) <= 1:
@@ -318,7 +318,7 @@ def parse_args(args: SequenceCollection[str] | None = None) -> argparse.Namespac
         "--skip_refine",
         action="store_true",
         help="recruit once and align; do not rebuild the seed MSA or the model. "
-        "Makes --max_seq_identity, --max_seed_seqs and --max_gap_occupancy inert.",
+        "Makes --max_seq_identity, --max_seed_seqs and --min_column_occupancy inert.",
     )
     parser.add_argument("-p", "--cpus", type=int, default=8)
     parser.add_argument(
@@ -332,7 +332,7 @@ def parse_args(args: SequenceCollection[str] | None = None) -> argparse.Namespac
     parser.add_argument("--discard_min_starting_membership", type=float, default=0.9)
     parser.add_argument("--max_seq_identity", type=float, default=0.8)
     parser.add_argument("--max_seed_seqs", type=int, default=2000)
-    parser.add_argument("--max_gap_occupancy", type=float, default=0.5)
+    parser.add_argument("--min_column_occupancy", type=float, default=0.5)
     parser.add_argument("--recruit_evalue_cutoff", type=float, default=0.001)
     parser.add_argument("--recruit_hit_length_percentage", type=float, default=0.9)
     parser.add_argument("--fasta_index")

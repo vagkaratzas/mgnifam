@@ -108,7 +108,7 @@ STATS_PARAMETERS = (
     "discard_min_starting_membership",
     "max_seq_identity",
     "max_seed_seqs",
-    "max_gap_occupancy",
+    "min_column_occupancy",
     "recruit_evalue_cutoff",
     "recruit_hit_length_percentage",
 )
@@ -616,9 +616,10 @@ def calculate_trim_positions(
 def clip_ends(msa: pyhmmer.easel.TextMSA, occupancy_threshold: float) -> pyhmmer.easel.TextMSA:
     """Trim the low-occupancy columns from both ends of an alignment.
 
-    Every column that clears the threshold is kept, including the outermost ones. When no
-    column clears it the alignment is returned unchanged, because there is no meaningful
-    span to keep and an empty alignment would crash the next `hmmbuild`.
+    A column clears the threshold when its share of residues is above it: a column exactly
+    at the limit does not. Every column that clears it is kept, including the outermost
+    ones. When no column clears it the alignment is returned unchanged, because there is no
+    meaningful span to keep and an empty alignment would crash the next `hmmbuild`.
 
     Distinct from `clip_env_ends`, which reads the RF line rather than gap counts, and
     runs earlier in the round.
@@ -899,7 +900,7 @@ class Family:
         if sequence_count <= 2:
             self.discard("too few sequences after redundancy filtering", sequence_count)
             return
-        trimmed = clip_ends(trimmed, options.max_gap_occupancy)
+        trimmed = clip_ends(trimmed, options.min_column_occupancy)
         self.seed_msa = trimmed.digitize(ALPHABET)
 
     def finish(self, options: argparse.Namespace, indexed_sequences: IndexedSequences) -> None:
@@ -1243,7 +1244,7 @@ def parse_args(args: SequenceCollection[str] | None = None) -> argparse.Namespac
     parser.add_argument("--discard_min_starting_membership", type=float, default=0.9)
     parser.add_argument("--max_seq_identity", type=float, default=0.8)
     parser.add_argument("--max_seed_seqs", type=int, default=2000)
-    parser.add_argument("--max_gap_occupancy", type=float, default=0.5)
+    parser.add_argument("--min_column_occupancy", type=float, default=0.5)
     parser.add_argument("--recruit_evalue_cutoff", type=float, default=0.001)
     parser.add_argument("--recruit_hit_length_percentage", type=float, default=0.9)
     parser.add_argument("--fasta_index")
@@ -1281,7 +1282,7 @@ def validate_inputs(options: argparse.Namespace) -> dict[str, list[str]]:
     for name in (
         "discard_min_starting_membership",
         "max_seq_identity",
-        "max_gap_occupancy",
+        "min_column_occupancy",
         "recruit_hit_length_percentage",
     ):
         if not 0 <= getattr(options, name) <= 1:
@@ -1588,7 +1589,7 @@ def main(args: SequenceCollection[str] | None = None) -> None:
                                 ", ..." if len(missing) > 3 else "",
                             )
                         family.initialise(
-                            indexed_sequences, options.cpus, options.max_gap_occupancy
+                            indexed_sequences, options.cpus, options.min_column_occupancy
                         )
 
                 for round_number in range(1, MAX_ROUNDS + 1):
