@@ -66,6 +66,8 @@ from mgnifam import __version__
 
 ALPHABET = pyhmmer.easel.Alphabet.amino()
 MAX_ROUNDS = 3
+# A longer envelope is usually a repeat region that HMMER did not split.
+MAX_REPRESENTATIVE_MODEL_LENGTHS = 1.5
 INTERNAL_ERROR_PREFIX = "internal error during "
 EXIT_CRASHED_FAMILIES = 3
 CHUNK_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
@@ -526,6 +528,20 @@ def filter_hits(
     return filtered_sequences
 
 
+def lead_with_representative(
+    sequences: list[Sequence], qlen: int, min_model_lengths: float
+) -> list[Sequence]:
+    """Move the best-ranked sequence whose length fits the model to row 0.
+
+    A sequence score sums over domains, so a repeat protein can rank first with only
+    fragments of the model, or with one envelope many times its length. The order stays as
+    it is when no sequence fits.
+    """
+    low, high = min_model_lengths * qlen, MAX_REPRESENTATIVE_MODEL_LENGTHS * qlen
+    lead = next((i for i, s in enumerate(sequences) if low <= len(s.seq) <= high), 0)
+    return [*sequences[lead : lead + 1], *sequences[:lead], *sequences[lead + 1 :]]
+
+
 def run_hmmalign(
     hmm: pyhmmer.plan7.HMM, family_sequences: Iterable[Sequence], cpus: int
 ) -> pyhmmer.easel.TextMSA:
@@ -542,9 +558,8 @@ def run_hmmalign(
 def msa_stats(msa: pyhmmer.easel.TextMSA) -> tuple[int, int]:
     """Return (sequence count, ungapped length of the first row).
 
-    Row 0 is the family representative: hits retain HMMER's ranking order and their
-    domains are ordered by score, so the best-scoring domain of the top hit leads the
-    alignment.
+    Hits retain HMMER's ranking order and their domains are ordered by score. In the full
+    alignment, row 0 is the family representative (see `lead_with_representative`).
     """
     number_of_sequences = len(msa.names)
     non_gap_representative_length = (
@@ -933,6 +948,9 @@ class Family:
             self.discard("few seed sequences remained", membership)
             return
 
+        filtered_sequences = lead_with_representative(
+            filtered_sequences, self.qlen, options.recruit_hit_length_percentage
+        )
         self.full_msa = run_hmmalign(
             cast(pyhmmer.plan7.HMM, self.hmm), filtered_sequences, options.cpus
         )
@@ -1179,7 +1197,7 @@ def emit_family(
         ):
             writers.refined_families.write(f"{family_name}\t{sequence_name}\n")
             if row_number == 0:
-                # Row 0 is the representative: the top hit's highest-scoring domain leads.
+                # Row 0 is the representative: `finish` put it there.
                 residues = re.sub(r"[.\-~]", "", row).upper()
                 # Literal slashes belong to the protein. Only a suffix spanning this
                 # emitted row is a coordinate range; use the same rule as FASTA input.

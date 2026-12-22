@@ -39,7 +39,8 @@ exactly one test, and each survives a passing end-to-end run if you break it.
    `test_extracted_records_do_not_retain_pyhmmer_results`.
 
 4. **Reported domains are sorted by score within each hit.** HMMER reports domains in
-   positional order, but row 0 supplies representative metadata and length. The
+   positional order, but `lead_with_representative` takes the first one that fits the model
+   as row 0 of the full MSA, which supplies representative metadata and length. The
    top-ranked hit's highest-scoring domain must lead. Guard:
    `test_extract_records_puts_top_scoring_domain_first`.
 
