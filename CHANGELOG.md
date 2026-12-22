@@ -13,7 +13,7 @@ dependency versions pinned in `uv.lock` (`uv sync --frozen`). Installing from Py
 pyhmmer, pyfamsa and pytrimal within their declared ranges instead, and a different
 resolution may change results.
 
-## [Unreleased]
+## [5.0.0] - 2026/12/22
 
 ### Added
 
@@ -54,8 +54,6 @@ resolution may change results.
   discard a family that uses such a sequence, name it in the log and exit with `3`.
   `compute_clans` checks every name of `--fasta_file`, which it now reads whenever it is given,
   and exits with `2`. Rename such sequences in the FASTA and in the clusters file.
-- The documentation no longer says that `<chunk>_reps.fasta.gz` can be the next run's database
-  as it is: two families can have the same representative, and repeated names are refused.
 - **Breaking: `--max_gap_occupancy` is now `--min_column_occupancy`,** in `generate_families`
   and `update_families`, with no alias
   ([#43](https://github.com/vagkaratzas/mgnifam/issues/43)). The old name read as a maximum
@@ -67,6 +65,8 @@ resolution may change results.
   sequence covered `--recruit_hit_length_percentage` of it and the cluster was discarded.
   Such clusters now give a family. This can change which families any cluster gives, and
   their members.
+- The documentation no longer says that `<chunk>_reps.fasta.gz` can be the next run's database
+  as it is: two families can have the same representative, and repeated names are refused.
 
 ### Fixed
 
