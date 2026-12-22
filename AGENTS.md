@@ -55,8 +55,8 @@ note in `reproducibility.md`, once the lowest allowed pyfamsa contains the fix. 
 `test_memory_is_zeroed_only_during_the_pyfamsa_call`.
 
 Also: `Family.advance()` and `Family.finish()` must stay side-effect free. Family ids are
-the rank among *successful* families in cluster-file order, so nothing may be written
-until a family's fate is known. All writing happens in `emit_family()`, called in cluster
+`<chunk>_<n>`, with `n` the rank among *successful* families in cluster-file order, so
+nothing may be written until a family's fate is known. All writing happens in `emit_family()`, called in cluster
 order. A family that converges in round 1 must not record itself ahead of an earlier
 family still running in round 3. Discarded families must never appear in
 `converged_families`. Every family must leave `emit_family()` on exactly one side of the

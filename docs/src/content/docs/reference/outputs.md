@@ -13,17 +13,17 @@ One file per family, so one directory each:
 
 | path | contents |
 |---|---|
-| `seed_msa/<chunk>_<id>.sto.gz` | seed alignment |
-| `full_msa/<chunk>_<id>.sto.gz` | full alignment |
-| `hmm/<chunk>_<id>.hmm.gz` | the family model: the one whose search found the members |
-| `rf/<chunk>_<id>.txt` | reference-annotation line of the seed alignment: `x` marks the model's match columns |
+| `seed_msa/<chunk>_<n>.sto.gz` | seed alignment |
+| `full_msa/<chunk>_<n>.sto.gz` | full alignment |
+| `hmm/<chunk>_<n>.hmm.gz` | the family model: the one whose search found the members |
+| `rf/<chunk>_<n>.txt` | reference-annotation line of the seed alignment: `x` marks the model's match columns |
 
 One file per chunk, so flat in the output root:
 
 | path | contents |
 |---|---|
 | `<chunk>_reps.fasta.gz` | one representative per family |
-| `<chunk>_families.tsv` | `family_id<TAB>sequence` |
+| `<chunk>_families.tsv` | `family_id<TAB>sequence`, one row per member |
 | `<chunk>_metadata.csv` | one row per family |
 | `<chunk>_successful.txt` | representatives that produced a family |
 | `<chunk>_discarded.csv` | one row per discarded cluster |
@@ -31,7 +31,10 @@ One file per chunk, so flat in the output root:
 | `<chunk>_mgnifam_stats.json` | run summary for [MultiQC](#multiqc); present only after a completed run |
 | `<chunk>.log` | run log: a line per batch and round, and a line per family per stage with its duration |
 
-Family ids are a 1-based rank among *successful* families, in cluster-file order.
+A family id is `<chunk>_<n>`, where `<n>` is the family's 1-based rank among *successful*
+families, in cluster-file order. The per-family file names, `_families.tsv`,
+`_metadata.csv`, `_converged.txt` and the header of each `_reps.fasta` record all use it,
+so ids stay distinct when chunks with different `--chunk_id` values are read together.
 
 Both CSVs carry a header row, so they load with `pandas.read_csv` as they are:
 

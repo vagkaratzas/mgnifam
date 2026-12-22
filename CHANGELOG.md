@@ -25,6 +25,15 @@ resolution may change results.
 
 ### Changed
 
+- **Breaking: a family id is `<chunk>_<n>`, not `<n>`,** in `<chunk>_families.tsv`,
+  `<chunk>_metadata.csv` and `<chunk>_converged.txt`, as in the names of the HMM and
+  alignment files. Every chunk used to start at `1`, so `compute_clans` took family `1` of
+  two chunks as one family and exited without an error
+  ([#39](https://github.com/vagkaratzas/mgnifam/issues/39)).
+  A script that reads these ids as numbers must treat them as strings, or take the number
+  after the last `_`. A script that builds a file name as `<chunk>_<id>` must use the id
+  alone. Outputs of earlier releases keep the plain numbers: prefix them with their chunk id
+  before you pass them to `compute_clans` together with other chunks.
 - **Breaking: only `<protein>/<start>-<end>` names a slice of a protein.**
   `<protein>_<start>_<end>` is now an ordinary protein name. It used to be read as a slice
   whenever its numbers matched the sequence length, which can happen by chance: `BU_61_180`,
