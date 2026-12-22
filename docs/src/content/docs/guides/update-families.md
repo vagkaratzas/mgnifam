@@ -20,7 +20,7 @@ Every threshold flag from `generate_families` carries over with the same name an
 
 | flag | meaning |
 |---|---|
-| `--skip_refine` | Recruit once and align. The model, seed MSA and RF line are unchanged, so only `hmm/` and `full_msa/` are written and `--max_seq_identity`, `--max_seed_seqs` and `--max_gap_occupancy` are inert. Without it, the full three-round refine loop runs and writes the complete artifact set. |
+| `--skip_refine` | Recruit once and align. The model, seed MSA and RF line are unchanged, so only `hmm/` and `full_msa/` are written and `--max_seq_identity`, `--max_seed_seqs` and `--min_column_occupancy` are inert. Without it, the full three-round refine loop runs and writes the complete artifact set. |
 | `--chunk_id` | Labels the per-chunk aggregate files **only**. Family names come from the models, so nothing is renumbered. |
 
 ## What identity means here

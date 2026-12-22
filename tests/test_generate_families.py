@@ -72,7 +72,7 @@ def cli_args(
         "0.8",
         "--max_seed_seqs",
         "2000",
-        "--max_gap_occupancy",
+        "--min_column_occupancy",
         "0.5",
         "--recruit_evalue_cutoff",
         "0.001",
@@ -597,7 +597,7 @@ def family_options(**changes: object) -> argparse.Namespace:
         discard_max_rep_length=1000,
         max_seq_identity=0.8,
         max_seed_seqs=2000,
-        max_gap_occupancy=0.5,
+        min_column_occupancy=0.5,
         discard_min_starting_membership=0.9,
     )
     options.update(changes)
@@ -1667,7 +1667,7 @@ def test_extracted_records_do_not_retain_pyhmmer_results(
     [
         ({"chunk_id": "../evil"}, "chunk_id"),
         ({"cpus": 0}, "cpus"),
-        ({"max_gap_occupancy": 1.1}, "max_gap_occupancy"),
+        ({"min_column_occupancy": 1.1}, "min_column_occupancy"),
         ({"discard_min_rep_length": 3000}, "minimum"),
         ({"recruit_evalue_cutoff": float("inf")}, "finite"),
         ({"recruit_evalue_cutoff": float("nan")}, "finite"),
@@ -1989,6 +1989,12 @@ def test_clip_ends_returns_the_alignment_unchanged_when_no_column_passes() -> No
         ],
     )
     assert list(gf.clip_ends(msa, 0.5).alignment) == rows
+
+
+def test_clip_ends_drops_a_column_exactly_at_the_limit() -> None:
+    # Both outer columns are exactly half residues.
+    rows = ["AAA", "AAA", "-A-", "-A-"]
+    assert gf.calculate_trim_positions(rows, 0.5) == (1, 1)
 
 
 def test_clip_ends_is_identity_when_every_column_passes() -> None:
