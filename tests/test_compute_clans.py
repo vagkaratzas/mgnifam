@@ -185,6 +185,26 @@ def test_whole_protein_member_takes_its_length_from_the_fasta(tmp_path: Path, ca
     assert code == 2 and "'P'" in error and not (tmp_path / "missing").exists()
 
 
+@pytest.mark.parametrize("name", ["#P", "//P", "P/1-3", "P/0-39"])
+def test_fasta_names_are_checked_without_bare_members(tmp_path: Path, capsys, name: str) -> None:
+    members = write_members(tmp_path / "m.tsv", [("A", "P/1-3"), ("B", "P/1-40")])
+    # In the middle and at the end: the last record is closed by its own branch.
+    for lengths in ({name: 40, "Q": 5}, {"Q": 5, name: 40}):
+        fasta = write_fasta(tmp_path / "db.fa", lengths)
+        code, root = run(tmp_path, [members], "-f", str(fasta))
+        assert code == 2 and repr(name) in capsys.readouterr().err
+        assert not root.exists()
+
+
+def test_real_fasta_names_pass_and_leave_region_results_alone(tmp_path: Path) -> None:
+    members = write_members(tmp_path / "m.tsv", [("A", "x/3-50"), ("B", "x/3-40")])
+    lengths = {"sp|P12345|NAME": 9, "MGYP000000000001": 9, "WP_012345678.1": 9, "x/3-50": 48}
+    fasta = write_fasta(tmp_path / "db.fa", lengths)
+    code, root = run(tmp_path, [members], "-f", str(fasta))
+    assert code == 0
+    assert outputs(root) == outputs(run(tmp_path, [members], out="without")[1])
+
+
 def test_repeat_domains_and_duplicate_rows_count_once(tmp_path: Path) -> None:
     rows = [("A", "P/1-10"), ("A", "P/5-20"), ("A", "P/5-20"), ("A", "P/21-30"), ("B", "P/1-30")]
     code, root = run(tmp_path, [write_members(tmp_path / "m.tsv", rows)])

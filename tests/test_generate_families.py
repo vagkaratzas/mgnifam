@@ -26,6 +26,7 @@ import logging
 import os
 import platform
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -440,6 +441,52 @@ def test_underscore_names_are_never_read_as_slices() -> None:
     assert gf.parse_protein_name("BU%2F61-180", repeat, sliced) == "BU/61-70"
 
 
+REAL_NAMES = ["sp|P12345|NAME", "MGYP000000000001", "WP_012345678.1", "x/3-122"]
+
+
+def write_noisy_family(directory: Path, names: list[str]) -> tuple[Path, Path]:
+    """Write one cluster of related 120-residue sequences, and its FASTA."""
+    draw = random.Random(1)
+    letters = "ACDEFGHIKLMNPQRSTVWY"
+    core = draw.choices(letters, k=120)
+    fasta, clusters = directory / "db.fa", directory / "clusters.tsv"
+    with fasta.open("w") as handle:
+        for name in names:
+            row = "".join(draw.choice(letters) if draw.random() < 0.35 else c for c in core)
+            handle.write(f">{name}\n{row}\n")
+    clusters.write_text("".join(f"{names[0]}\t{name}\n" for name in names))
+    return clusters, fasta
+
+
+@pytest.mark.parametrize("name", ["#p12", "//p12", "p12/1-3", "p12/0-119"])
+def test_names_with_another_meaning_in_the_outputs_are_refused(tmp_path: Path, name: str) -> None:
+    """The outputs lost such members, or gave them the coordinates of another protein."""
+    clusters, fasta = write_noisy_family(tmp_path, [*(f"p{i}" for i in range(1, 12)), name])
+    with pytest.raises(SystemExit) as excinfo:
+        run_pipeline(tmp_path, cli_args(clusters, fasta))
+    assert excinfo.value.code == gf.EXIT_CRASHED_FAMILIES
+    assert f"ValueError: sequence name {name!r}" in (tmp_path / "output/chunk.log").read_text()
+    assert (tmp_path / "output/chunk_families.tsv").read_text() == ""
+
+
+def test_real_names_pass_and_can_be_read_back(tmp_path: Path) -> None:
+    names = [*(f"p{i}" for i in range(1, 9)), *REAL_NAMES]
+    clusters, fasta = write_noisy_family(tmp_path, names)
+    output = run_pipeline(tmp_path, cli_args(clusters, fasta))
+    with pyhmmer.easel.MSAFile(output / "full_msa/chunk_1.sto.gz") as handle:
+        rows = list(handle.read().names)
+    table = (output / "chunk_families.tsv").read_text().splitlines()
+    assert rows == [line.split("\t")[1] for line in table]
+    # An aligned part of a protein gets its own coordinates, so compare the proteins.
+    assert {re.sub(r"/\d+-\d+$", "", row) for row in rows} == {
+        re.sub(r"/\d+-\d+$", "", name) for name in names
+    }
+
+    gf.check_record_name("x/3-50", 48)
+    with pytest.raises(ValueError, match="x/3-50"):
+        gf.check_record_name("x/3-50", 49)
+
+
 def test_slash_bearing_names_keep_their_identity_and_round_trip_their_coordinates() -> None:
     """A slash in a database name is identity, not a separator.
 
@@ -449,8 +496,8 @@ def test_slash_bearing_names_keep_their_identity_and_round_trip_their_coordinate
     its input. Distinct records sharing a prefix also collapsed into one another in the
     membership and convergence sets.
 
-    The `<base>/<start>-<end>` slice form is what `parse_protein_name` itself emits, so a
-    representatives FASTA from one release is a valid database for the next.
+    The `<base>/<start>-<end>` slice form is what `parse_protein_name` itself emits, so an
+    emitted record keeps its coordinates when it is read again.
     """
     repeat = "MKVLAAGIVG"
     record = f"{repeat}QQQQQ{repeat}QQQQQ"  # 30 residues, spanned by bounds 101..130

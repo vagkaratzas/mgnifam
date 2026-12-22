@@ -146,6 +146,13 @@ database of `<protein>_<start>_<end>` slices, such as the test fixtures, therefo
 coordinates within the slice. Guard:
 `test_underscore_names_are_never_read_as_slices`.
 
+`check_record_name()` refuses a database name that starts with `#` or `//`, or that ends like
+a region without being one. `IndexedSequences.get` calls it on each first read, so every
+published name has passed it, and `compute_clans` calls it on every record of `--fasta_file`,
+also when no member is a bare name. Guards:
+`test_names_with_another_meaning_in_the_outputs_are_refused`,
+`test_fasta_names_are_checked_without_bare_members`.
+
 Metadata uses that same span check on the emitted representative name. Never split at
 the first slash: `protein/v1,variant` is a whole protein, and sending its suffix into
 the unquoted region column corrupts the CSV. The protein field must retain and escape

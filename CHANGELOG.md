@@ -46,6 +46,16 @@ resolution may change results.
   ```bash
   sed -E '/^>/ s/^>([^ ]+)_([0-9]+)_([0-9]+)( |$)/>\1\/\2-\3\4/' old.fasta > new.fasta
   ```
+- **Breaking: sequence names that the output files would give another meaning are refused**
+  ([#40](https://github.com/vagkaratzas/mgnifam/issues/40)). A name that starts with `#` or
+  `//` made members disappear from the Stockholm files. A name that ends like a region but is
+  not one, such as `p12/1-3` for a protein of 120 residues or `x/0-2`, was read by
+  `compute_clans` as part of another protein. `generate_families` and `update_families` now
+  discard a family that uses such a sequence, name it in the log and exit with `3`.
+  `compute_clans` checks every name of `--fasta_file`, which it now reads whenever it is given,
+  and exits with `2`. Rename such sequences in the FASTA and in the clusters file.
+- The documentation no longer says that `<chunk>_reps.fasta.gz` can be the next run's database
+  as it is: two families can have the same representative, and repeated names are refused.
 - **The first seed alignment is end-clipped like every later one** (`--max_gap_occupancy`).
   A few members much longer than the rest used to stretch the first model, so almost no
   sequence covered `--recruit_hit_length_percentage` of it and the cluster was discarded.
