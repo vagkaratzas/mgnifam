@@ -39,6 +39,7 @@ import contextlib
 import gzip
 import hashlib
 import logging
+import math
 import multiprocessing
 import os
 import re
@@ -52,6 +53,7 @@ from collections.abc import Sequence as SequenceCollection
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass, field
 from fractions import Fraction
+from itertools import chain
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -726,16 +728,24 @@ def build_clans(
         ra, rb = root(a), root(b)
         if ra != rb:
             parent[max(ra, rb)] = min(ra, rb)
-    degree = np.zeros(families, np.float64)
-    # np.add.at applies in index order, so the sums are reproducible.
-    np.add.at(degree, first, weight)
-    np.add.at(degree, second, weight)
+    # A family's weights are one slice of `weight`, as `first`, and one of `incoming`, as
+    # `second`. Views of the arrays keep millions of edges out of Python lists.
+    outgoing = memoryview(weight)
+    incoming = memoryview(weight[np.argsort(second, kind="stable")])
+    out_at = [0, *np.cumsum(np.bincount(first, minlength=families)).tolist()]
+    in_at = [0, *np.cumsum(np.bincount(second, minlength=families)).tolist()]
+
+    def degree(node: int) -> float:
+        # fsum ignores the order of adding, so equal sets of weights tie.
+        out_edges = outgoing[out_at[node] : out_at[node + 1]]
+        return math.fsum(chain(out_edges, incoming[in_at[node] : in_at[node + 1]]))
+
     members: dict[int, list[int]] = {}
     for node in sorted(set(first.tolist()) | set(second.tolist())):
         members.setdefault(root(node), []).append(node)
     clans = []
     for nodes in members.values():
-        best = max(nodes, key=lambda node: (degree[node], -node))
+        best = max(nodes, key=lambda node: (degree(node), -node))
         clans.append((best, nodes))
     clans.sort(key=lambda clan: (-len(clan[1]), clan[0]))
     return clans
@@ -1168,8 +1178,18 @@ def main(args: SequenceCollection[str] | None = None) -> None:
         print(f"mgnifam compute_clans: error: {error}", file=sys.stderr)
         raise SystemExit(2) from None
     paths = output_paths(options)
-    scratch = Path(tempfile.mkdtemp(prefix="mgnifam_clans_", dir=parent))
-    logger = configure_logger(scratch / "clans.log")
+    scratch = None
+    try:
+        scratch = Path(tempfile.mkdtemp(prefix="mgnifam_clans_", dir=parent))
+        logger = configure_logger(scratch / "clans.log")
+    except OSError as error:
+        # No log yet, but a previous summary must still not vouch for this run.
+        with contextlib.suppress(OSError):
+            paths["summary"].unlink(missing_ok=True)
+        if scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
+        print(f"mgnifam compute_clans: {type(error).__name__}: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
     started = time.monotonic()
     log_moved = False
     try:
