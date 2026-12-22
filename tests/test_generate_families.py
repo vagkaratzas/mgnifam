@@ -26,6 +26,7 @@ import logging
 import os
 import platform
 import random
+import shutil
 import subprocess
 import sys
 import tracemalloc
@@ -2083,21 +2084,73 @@ def test_empty_chunk_writes_an_all_zero_summary(
     assert set(stats["families"].values()) == {0}
     assert stats["discard_reasons"] == {}
     assert all(counts == {} for counts in stats["histograms"].values())
+    # `CHUNK_SUFFIXES` guards the inputs, so it must name every file a run writes.
+    assert {path.name for path in output.iterdir() if path.is_file()} == {
+        f"chunk{suffix}" for suffix in gf.CHUNK_SUFFIXES
+    }
 
 
-def test_stats_path_cannot_overwrite_an_input(
-    tmp_path: Path, fixture_directory: Path, small_fasta: Path, shared_index: Path
+@pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink"])
+@pytest.mark.parametrize(
+    "name", [*(f"a{suffix}" for suffix in gf.CHUNK_SUFFIXES), "db.fa.ssi", "rf/a_1.txt"]
+)
+def test_outputs_cannot_replace_the_clusters_file(
+    tmp_path: Path, fixture_directory: Path, small_fasta: Path, name: str, alias: str
 ) -> None:
-    clusters = tmp_path / "output" / "chunk_mgnifam_stats.json"
-    clusters.parent.mkdir()
-    clusters.write_bytes((fixture_directory / "clustering.tsv").read_bytes())
-    before = clusters.read_bytes()
+    fasta = tmp_path / "db.fa"
+    fasta.symlink_to(small_fasta)
+    output = tmp_path / "output"
+    destination = output / name
+    destination.parent.mkdir(parents=True)
+    clusters = destination if alias == "direct" else tmp_path / "clusters.tsv"
+    shutil.copyfile(fixture_directory / "clustering.tsv", clusters)
+    if alias == "symlink":
+        destination.symlink_to(clusters)
+    elif alias == "hardlink":
+        destination.hardlink_to(clusters)
+    # A finished run's stats file is the first thing a run deletes, so it must survive too.
+    if name != "a_mgnifam_stats.json":
+        (output / "a_mgnifam_stats.json").write_text("{}")
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
 
     with contextlib.chdir(tmp_path), pytest.raises(ValueError, match="overlaps an input"):
-        gf.main(
-            cli_args(Path("output/chunk_mgnifam_stats.json"), small_fasta, fasta_index=shared_index)
-        )
-    assert clusters.read_bytes() == before
+        gf.main(cli_args(clusters, fasta, chunk="a"))
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("source", ["fasta", "index"])
+def test_outputs_cannot_replace_the_database_or_its_index(
+    tmp_path: Path, fixture_directory: Path, small_fasta: Path, shared_index: Path, source: str
+) -> None:
+    destination = tmp_path / "output" / "a_metadata.csv"
+    destination.parent.mkdir()
+    shutil.copyfile(small_fasta if source == "fasta" else shared_index, destination)
+    before = destination.read_bytes()
+    fasta, index = (destination, shared_index) if source == "fasta" else (small_fasta, destination)
+
+    with contextlib.chdir(tmp_path), pytest.raises(ValueError, match="overlaps an input"):
+        gf.main(cli_args(fixture_directory / "clustering.tsv", fasta, chunk="a", fasta_index=index))
+    assert destination.read_bytes() == before
+    assert list(destination.parent.iterdir()) == [destination]
+
+
+def test_rerun_keeps_the_files_of_a_chunk_with_a_similar_name(
+    tmp_path: Path, small_fasta: Path, shared_index: Path
+) -> None:
+    clusters = tmp_path / "empty.tsv"
+    clusters.write_text("")
+    foreign, own = [], []
+    for directory, suffix in gf.ARTIFACT_SUFFIXES.items():
+        folder = tmp_path / "output" / directory
+        folder.mkdir(parents=True)
+        foreign += [folder / f"{chunk}_1{suffix}" for chunk in ("a_1.2", "a_b", "a_1", "xa")]
+        own.append(folder / f"a_1{suffix}")
+    for path in foreign + own:
+        path.touch()
+
+    run_pipeline(tmp_path, cli_args(clusters, small_fasta, chunk="a", fasta_index=shared_index))
+    assert all(path.exists() for path in foreign)
+    assert not any(path.exists() for path in own)
 
 
 def test_failed_stats_commit_exits_one_and_leaves_no_stats(

@@ -71,7 +71,18 @@ EXIT_CRASHED_FAMILIES = 3
 CHUNK_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
 # Per-family artifacts: one file per family, so they get a directory each. Everything
 # else is a single file per chunk and lives flat in the output root as `<chunk>_*`.
-FAMILY_DIRECTORIES = ("seed_msa", "full_msa", "hmm", "rf")
+ARTIFACT_SUFFIXES = {"seed_msa": ".sto.gz", "full_msa": ".sto.gz", "hmm": ".hmm.gz", "rf": ".txt"}
+FAMILY_DIRECTORIES = tuple(ARTIFACT_SUFFIXES)
+CHUNK_SUFFIXES = (
+    "_families.tsv",
+    "_metadata.csv",
+    "_discarded.csv",
+    "_successful.txt",
+    "_converged.txt",
+    "_reps.fasta.gz",
+    "_mgnifam_stats.json",
+    ".log",
+)
 # External slice names use dashes. Internal alignment names escape literal slashes
 # before adding an envelope suffix; see `encode_record_name`.
 SLICE_SUFFIX = re.compile(r"(.+)/(\d+)-(\d+)")
@@ -1269,6 +1280,32 @@ def validate_inputs(options: argparse.Namespace) -> dict[str, list[str]]:
     return load_clusters(options.clusters_chunk)
 
 
+def chunk_artifacts(root: Path, chunk: str) -> list[Path]:
+    """Return the per-family files under `root` that belong to exactly this chunk."""
+    # Number and ending are both exact: a looser pattern for chunk "a" would also match
+    # "a_b_1.hmm.gz" of chunk "a_b", or "a_1.2_1.hmm.gz" of chunk "a_1.2".
+    return [
+        path
+        for directory, suffix in ARTIFACT_SUFFIXES.items()
+        for path in (root / directory).glob(f"*{suffix}")
+        if path.is_file() and re.fullmatch(rf"{re.escape(chunk)}_\d+{re.escape(suffix)}", path.name)
+    ]
+
+
+def validate_output_paths(options: argparse.Namespace) -> None:
+    """Reject destinations that alias an input, before anything is written or deleted."""
+    root = options.output_dir
+    # An artifact that aliases an input exists already, so listing the disk covers them all.
+    destinations = [root / f"{options.chunk_id}{suffix}" for suffix in CHUNK_SUFFIXES]
+    destinations.extend(chunk_artifacts(root, options.chunk_id))
+    inputs = [Path(options.clusters_chunk), Path(options.fasta_file)]
+    if options.fasta_index:
+        inputs.append(Path(options.fasta_index))
+    else:
+        destinations.append(root / f"{Path(options.fasta_file).name}.ssi")
+    reject_input_aliases(destinations, inputs)
+
+
 def prepare_output_directories(root: Path, chunk: str) -> None:
     """Create the output tree and clear this chunk's per-family artifacts.
 
@@ -1281,19 +1318,18 @@ def prepare_output_directories(root: Path, chunk: str) -> None:
     (root / f"{chunk}_mgnifam_stats.json").unlink(missing_ok=True)
     for directory in FAMILY_DIRECTORIES:
         (root / directory).mkdir(parents=True, exist_ok=True)
-    # An exact numeric suffix, not a `<chunk>_*` glob: chunk "foo" would otherwise
-    # delete "foo_bar_1", which belongs to chunk "foo_bar".
-    artifact_pattern = re.compile(rf"{re.escape(chunk)}_\d+\..*")
-    for directory in FAMILY_DIRECTORIES:
-        for path in (root / directory).iterdir():
-            if path.is_file() and artifact_pattern.fullmatch(path.name):
-                path.unlink()
+    for path in chunk_artifacts(root, chunk):
+        path.unlink()
 
 
-def guard_stats_path(path: Path, inputs: Iterable[str | os.PathLike[str] | None]) -> None:
-    """Refuse a stats destination that is one of the inputs: `os.replace` would overwrite it."""
-    for source in filter(None, inputs):
-        if path.resolve() == Path(source).resolve() or (path.exists() and path.samefile(source)):
+def reject_input_aliases(destinations: Iterable[Path], inputs: SequenceCollection[Path]) -> None:
+    """Raise if a destination is one of the inputs, also through a symlink or hard link."""
+    resolved_inputs = {p.resolve() for p in inputs}
+    input_inodes = {(p.stat().st_dev, p.stat().st_ino) for p in inputs}
+    for path in destinations:
+        if path.resolve() in resolved_inputs or (
+            path.exists() and (path.stat().st_dev, path.stat().st_ino) in input_inodes
+        ):
             raise ValueError(f"output path {path} overlaps an input file")
 
 
@@ -1451,7 +1487,7 @@ def main(args: SequenceCollection[str] | None = None) -> None:
 
     root = options.output_dir
     stats_path = root / f"{options.chunk_id}_mgnifam_stats.json"
-    guard_stats_path(stats_path, (options.clusters_chunk, options.fasta_file, options.fasta_index))
+    validate_output_paths(options)
     prepare_output_directories(root, options.chunk_id)
     index_path = resolve_index(options, root)
     logger = configure_logger(root / f"{options.chunk_id}.log")

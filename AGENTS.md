@@ -64,6 +64,13 @@ generated/discarded split; an internal crash is recorded as a discard so the chu
 finish, then also fails the completed run with exit 3. Exit 1 means containment could not
 leave coherent output, so that output must not be consumed.
 
+`validate_output_paths()` rejects any output that is an input, also through a link, before the
+first delete or write. A new per-chunk file needs its ending in `CHUNK_SUFFIXES`, a new
+per-family one in `ARTIFACT_SUFFIXES`. `chunk_artifacts()` matches the exact endings, because a
+chunk id may hold dots and digits. Guards: `test_outputs_cannot_replace_the_clusters_file`,
+`test_empty_chunk_writes_an_all_zero_summary`,
+`test_rerun_keeps_the_files_of_a_chunk_with_a_similar_name`.
+
 `IndexedSequences.get` memoises every record it reads, for one batch. Both `main`s call
 `clear()` right after the batch's emit loop; a missing or moved clear leaves outputs
 byte-identical while memory grows across the chunk. The SSI guard still runs on each name's

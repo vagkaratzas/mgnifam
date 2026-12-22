@@ -46,6 +46,7 @@ import pyhmmer
 
 from mgnifam.generate_families import (
     ALPHABET,
+    ARTIFACT_SUFFIXES,
     CHUNK_PATTERN,
     DISCARDED_HEADER,
     EXIT_CRASHED_FAMILIES,
@@ -68,6 +69,7 @@ from mgnifam.generate_families import (
     histogram,
     is_gzipped,
     metadata_histograms,
+    reject_input_aliases,
     resolve_index,
     run_hmmbuild,
     search,
@@ -88,9 +90,6 @@ NO_HITS = "no hits in the new database"
 # and CSV-column corruption. Only "." and ".." get through it, and they are rejected by name.
 FAMILY_NAME_PATTERN = CHUNK_PATTERN
 TRAVERSAL_NAMES = frozenset({".", ".."})
-# Every artifact this command can write, by directory. Used to clear a previous run's
-# output exactly, without a glob that could match a name it does not own.
-ARTIFACT_SUFFIXES = {"rf": ".txt", "hmm": ".hmm.gz", "seed_msa": ".sto.gz", "full_msa": ".sto.gz"}
 
 
 @dataclass
@@ -244,8 +243,6 @@ def validate_output_paths(options: argparse.Namespace, names: set[str]) -> None:
     inputs.append(Path(options.fasta_file))
     if options.fasta_index:
         inputs.append(Path(options.fasta_index))
-    resolved_inputs = {p.resolve() for p in inputs}
-    input_inodes = {(p.stat().st_dev, p.stat().st_ino) for p in inputs}
     root = options.output_dir
     destinations = [
         root / directory / f"{name}{suffix}"
@@ -269,11 +266,7 @@ def validate_output_paths(options: argparse.Namespace, names: set[str]) -> None:
     destinations.append(root / f"{prefix}.log")
     if not options.fasta_index:
         destinations.append(root / f"{Path(options.fasta_file).name}.ssi")
-    for path in destinations:
-        if path.resolve() in resolved_inputs or (
-            path.exists() and (path.stat().st_dev, path.stat().st_ino) in input_inodes
-        ):
-            raise ValueError(f"output path {path} overlaps an input file")
+    reject_input_aliases(destinations, inputs)
 
 
 def prepare_output_directories(
