@@ -101,6 +101,11 @@ earlier decisions and must not be used to reverse them.
   The seed remains the one that built the final search model. Legacy ran an unused
   final trim and exported a model built from a seed it had never searched with.
   Guard: `test_final_round_leaves_the_searched_seed_in_place`.
+- `emit_family()` publishes `family.hmm`, the model of the last search. Legacy built it again
+  with `architecture="hand"`, which can give other numbers for the same match columns, so the
+  published model missed some of its own members. `run_hmmbuild()` also resets the model's RF
+  line, which the builder copies from the previous round. Guard:
+  `test_published_model_finds_the_published_members`.
 - `renumber_msa()` names both output alignments, so seed and full Stockholm files
   contain `#=GF ID <family>`. HMMER posterior annotations are omitted, but the RF line
   remains. Legacy's `renumber_sto_msa` stripped the family ID along with those annotations.
@@ -293,8 +298,7 @@ small helpers (`write_stats`, `configure_logger`, the name patterns), which it i
   discard on representative length. Reading them back off the `Family` afterwards silently
   yields empty columns.
 - Round 1 cannot converge, which is why refine mode needs no stored seed MSA. If that ever
-  changes, `emit_family`'s hand build has nothing to build from on a converged-at-round-1
-  family.
+  changes, a converged-at-round-1 family would be published without its seed and RF files.
 
 ## Before you change anything in `compute_clans.py`
 
