@@ -73,6 +73,8 @@ resolution may change results.
   the chunk exit `3`. These letters are treated as `X` in the cluster's first alignment only;
   the written alignments and sequences keep the original letters. Other clusters are
   unaffected.
+- **End clipping of a large alignment no longer takes gigabytes of memory**
+  ([#49](https://github.com/vagkaratzas/mgnifam/issues/49)).
 
 ## [4.1.0] - 2026/11/05
 

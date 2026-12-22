@@ -28,11 +28,11 @@ import platform
 import random
 import subprocess
 import sys
+import tracemalloc
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
-import numpy as np
 import pyfamsa
 import pyhmmer
 import pytest
@@ -1868,9 +1868,8 @@ def test_clip_ends_keeps_every_column_above_the_occupancy_threshold() -> None:
     """
     # Columns 0-1 and 8-9 are 25% occupied, columns 2-7 are full.
     rows = ["--ABCDEF--", "--ABCDEF--", "--ABCDEF--", "XXABCDEFXX"]
-    matrix = np.array([list(row) for row in rows])
 
-    assert gf.calculate_trim_positions(matrix, 0.5) == (2, 7)
+    assert gf.calculate_trim_positions(rows, 0.5) == (2, 7)
 
     msa = pyhmmer.easel.TextMSA(
         name="t",
@@ -1893,8 +1892,7 @@ def test_clip_ends_returns_the_alignment_unchanged_when_no_column_passes() -> No
     now returns None so the caller can tell the two cases apart.
     """
     rows = ["-A-", "---", "---", "---"]
-    matrix = np.array([list(row) for row in rows])
-    assert gf.calculate_trim_positions(matrix, 0.5) is None
+    assert gf.calculate_trim_positions(rows, 0.5) is None
 
     msa = pyhmmer.easel.TextMSA(
         name="t",
@@ -1908,8 +1906,7 @@ def test_clip_ends_returns_the_alignment_unchanged_when_no_column_passes() -> No
 
 def test_clip_ends_is_identity_when_every_column_passes() -> None:
     rows = ["ABC"] * 4
-    matrix = np.array([list(row) for row in rows])
-    assert gf.calculate_trim_positions(matrix, 0.5) == (0, 2)
+    assert gf.calculate_trim_positions(rows, 0.5) == (0, 2)
 
     msa = pyhmmer.easel.TextMSA(
         name="t",
@@ -1919,6 +1916,24 @@ def test_clip_ends_is_identity_when_every_column_passes() -> None:
         ],
     )
     assert list(gf.clip_ends(msa, 0.5).alignment) == rows
+
+
+def test_clip_ends_does_not_build_a_matrix_of_the_alignment() -> None:
+    """Peak memory stays far below one byte per cell: the first seed holds a whole cluster."""
+    msa = pyhmmer.easel.TextMSA(
+        name="t",
+        sequences=[
+            pyhmmer.easel.TextSequence(name=f"s{index}", sequence="-" + "A" * 998 + "-")
+            for index in range(1000)
+        ],
+    )
+    tracemalloc.start()
+    try:
+        gf.clip_ends(msa, 0.5)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 500_000
 
 
 def test_long_member_tails_do_not_stretch_the_first_model(tmp_path: Path) -> None:

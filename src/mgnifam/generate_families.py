@@ -582,7 +582,7 @@ def run_pytrimal_reps(
 
 
 def calculate_trim_positions(
-    sequence_matrix: np.ndarray, occupancy_threshold: float
+    rows: SequenceCollection[str], occupancy_threshold: float
 ) -> tuple[int, int] | None:
     """Return the first and last column indices whose non-gap occupancy exceeds the threshold.
 
@@ -590,8 +590,10 @@ def calculate_trim_positions(
     distinguish from a span: an `np.argmax` over an all-False array silently yields 0, and
     the legacy script reported the full alignment in that case.
     """
-    numeric_matrix = np.where(sequence_matrix == "-", 0, 1)
-    column_percentages = np.sum(numeric_matrix, axis=0) / numeric_matrix.shape[0]
+    residues = np.zeros(len(rows[0]), dtype=np.int64)
+    for row in rows:  # one row at a time: a matrix of the first seed can take gigabytes
+        residues += np.frombuffer(row.encode(), dtype=np.uint8) != ord("-")
+    column_percentages = residues / len(rows)
     passing_columns = np.flatnonzero(column_percentages > occupancy_threshold)
     if passing_columns.size == 0:
         return None
@@ -608,8 +610,7 @@ def clip_ends(msa: pyhmmer.easel.TextMSA, occupancy_threshold: float) -> pyhmmer
     Distinct from `clip_env_ends`, which reads the RF line rather than gap counts, and
     runs earlier in the round.
     """
-    sequence_matrix = np.array([list(row) for row in msa.alignment])
-    positions = calculate_trim_positions(sequence_matrix, occupancy_threshold)
+    positions = calculate_trim_positions(msa.alignment, occupancy_threshold)
     if positions is None:
         return msa
     start_position, end_position = positions
