@@ -540,6 +540,25 @@ def test_failure_before_writing_removes_the_summary_and_keeps_the_log(
     assert f"{type(error).__name__}: {error}" in (root / "t_clans.log").read_text()
 
 
+@pytest.mark.parametrize("target", ["tempfile.mkdtemp", "configure_logger"])
+def test_failure_to_set_up_scratch_removes_the_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, target: str
+) -> None:
+    members = write_members(tmp_path / "m.tsv", [("A", "P/1-10"), ("B", "P/1-10")])
+    _, root = run(tmp_path, [members])
+    parent = tmp_path / "scratch"
+    parent.mkdir()
+
+    def full(*_: object, **__: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(f"mgnifam.compute_clans.{target}", full)
+    assert run(tmp_path, [members], "--tmp_dir", str(parent))[0] == 1
+    assert not (root / "t_clans_summary.json").exists()
+    assert not list(parent.iterdir())
+    assert "No space left on device" in capsys.readouterr().err
+
+
 def test_blank_lines_are_skipped(tmp_path: Path) -> None:
     members = tmp_path / "m.tsv"
     members.write_text("A\tP/1-10\n\nB\tP/1-10\r\n\n\n")

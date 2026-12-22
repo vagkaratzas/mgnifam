@@ -1178,8 +1178,18 @@ def main(args: SequenceCollection[str] | None = None) -> None:
         print(f"mgnifam compute_clans: error: {error}", file=sys.stderr)
         raise SystemExit(2) from None
     paths = output_paths(options)
-    scratch = Path(tempfile.mkdtemp(prefix="mgnifam_clans_", dir=parent))
-    logger = configure_logger(scratch / "clans.log")
+    scratch = None
+    try:
+        scratch = Path(tempfile.mkdtemp(prefix="mgnifam_clans_", dir=parent))
+        logger = configure_logger(scratch / "clans.log")
+    except OSError as error:
+        # No log yet, but a previous summary must still not vouch for this run.
+        with contextlib.suppress(OSError):
+            paths["summary"].unlink(missing_ok=True)
+        if scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
+        print(f"mgnifam compute_clans: {type(error).__name__}: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
     started = time.monotonic()
     log_moved = False
     try:
