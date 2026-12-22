@@ -3,6 +3,7 @@ title: Updating families
 description: Refresh existing HMM families against a new sequence database.
 ---
 
+`mgnifam update_families` refreshes existing family models against a newer sequence
 database. It is the answer to "a new release came out" — you do not re-derive the
 families from their original clusters, you search the models you already have.
 

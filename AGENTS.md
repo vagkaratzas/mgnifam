@@ -182,7 +182,7 @@ CLI rejects one.
 
 ### Trying `update_families` by hand
 
-Two fixtures exist for this and are not used by the automated suite:
+Two fixtures exist for this; the automated suite uses only the first:
 
 - `mgnifams_v2.hmm.lib.gz` — the 14 families `generate_families` builds from
   `mgnifams_v2.tsv`, concatenated into one multi-model library. **Derived**, so regenerate
