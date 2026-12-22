@@ -400,10 +400,10 @@ def test_delta_reports_every_family_with_a_constant_column_count(
     for row in rows:
         if row["family_id"] in successful:
             assert row["outcome"] == "successful"
-            # Retention is 1.0 by construction: the yardstick is round 1's own recruits,
-            # and the exit branch re-filters the same records with the length requirement
-            # waived, so it can only be a superset.
-            assert float(row["retention"]) == 1.0
+            # The yardstick is round 1's own recruits. 1_1 loses one of them, 772706111: the
+            # sequence passes the E-value cutoff (7e-4), but its only domain does not (1.1e-3).
+            expected = 17 / 18 if row["family_id"] == "1_1" else 1.0
+            assert float(row["retention"]) == expected
             assert row["rounds_run"] == "1"
             assert row["model_length_before"] == row["model_length_after"]
 
@@ -708,7 +708,7 @@ def test_round_one_recruits_are_adopted_as_members_exactly_once(
         ]
     )
     monkeypatch.setattr(generate_families, "filter_hits", lambda *_a, **_k: next(rounds))
-    options = SimpleNamespace(recruit_hit_length_percentage=0.9)
+    options = SimpleNamespace(recruit_hit_length_percentage=0.9, recruit_evalue_cutoff=0.001)
     family = generate_families.Family(
         representative="1_7", members=[], adopt_recruits_as_members=True
     )

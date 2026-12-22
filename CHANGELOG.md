@@ -59,6 +59,15 @@ resolution may change results.
   ([#37](https://github.com/vagkaratzas/mgnifam/issues/37)). `update_families` without
   `--skip_refine` is fixed in the same way; an update that starts from the changed models can
   give other members.
+- **Final members could be domains that are not significant.** `--recruit_evalue_cutoff` was
+  applied to whole sequences only, so a sequence that passed also brought in its weak domains,
+  some with an E-value in the thousands. Each domain in the final membership must now pass the
+  cutoff by itself (i-Evalue); the rounds before are unchanged. Families lose such members, and
+  a family can now be discarded because too few of its starting members remain. On the test
+  data, 591 members become 569 and all 14 families stay. In `update_families --skip_refine`, a
+  family can lose a sequence that it had just recruited, so `retention` can be below 1, and
+  below `--discard_min_starting_membership` the family is discarded
+  ([#38](https://github.com/vagkaratzas/mgnifam/issues/38)).
 - A cluster with a member containing selenocysteine (`U`), pyrrolysine (`O`) or the
   ambiguity code `J` no longer fails with an internal error, which lost that family and made
   the chunk exit `3`. These letters are treated as `X` in the cluster's first alignment only;

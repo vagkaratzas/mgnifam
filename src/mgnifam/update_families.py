@@ -27,7 +27,8 @@ Three things shape this module, and each was a decision rather than an accident:
    refined family against, so the trusted old model's first-round recruitment becomes the
    yardstick. Both sides of the comparison are then fragment names from the new database,
    which is what makes `check_seed_membership` correct here. Under `--skip_refine` there
-   are no later rounds, so retention is 1.0 by construction and the check is a no-op.
+   are no later rounds, so retention falls below 1.0 only when a recruit has no domain
+   that is significant by itself, which only the exit branch checks.
 """
 
 import argparse
@@ -384,14 +385,16 @@ def recruit_only(
 
     This is `advance`'s opening -- the same filter, the same empty-recruitment discard --
     stopping where `advance` would start rebuilding a seed for a round that will not
-    happen. `finish` is then reused unchanged: it re-filters the cached records with the
-    envelope requirement waived, exactly as it does for a converged family.
+    happen. `finish` is then reused unchanged: it re-filters the cached records by domain
+    i-Evalue instead of envelope length, exactly as it does for a converged family. It can
+    therefore drop a sequence recruited here.
     """
     filtered_sequences = filter_hits(
         family.records,
         family.qlen,
         False,
         options.recruit_hit_length_percentage,
+        options.recruit_evalue_cutoff,
         indexed,
     )
     if not filtered_sequences:

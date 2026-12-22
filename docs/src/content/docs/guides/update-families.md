@@ -54,13 +54,18 @@ family_id,model_length_before,model_length_after,round1_recruits,full_msa_size,r
 Every field but `family_id`, `model_length_before` and `outcome` may be empty, because a
 family discarded early never reached the stage that would produce one. `model_length_after`
 is the length of the model that recruited the final membership. `retention` is the fraction
-of round 1's own recruits still present at the end — under `--skip_refine` that is 1.0 by
-construction, since there are no later rounds to drift. `converged` is empty under
+of round 1's own recruits still present at the end. Under `--skip_refine` it is usually 1.0,
+since there are no later rounds to drift. It can be lower, because recruiting looks at a
+domain's length and the final membership at its i-Evalue: a sequence that passes
+`--recruit_evalue_cutoff` as a whole, but has no single domain that does, is recruited and
+then lost. Below `--discard_min_starting_membership` the family is discarded, as in a
+refining run. `converged` is empty under
 `--skip_refine`, which runs no convergence test.
 
 `outcome` is `successful` or the discard reason. `no hits in the new database` means the
 model found nothing at all in the new release; `low complexity model - confounding cluster`
-means it found hits and none cleared the envelope-length filter. For an update run that
+means it found hits, but none cleared the envelope-length filter or, at the end, none had a
+domain within `--recruit_evalue_cutoff`. For an update run that
 distinction is the point.
 
 Give each run its own `--output_dir`. Re-running the same models into the same directory is
