@@ -29,7 +29,8 @@ uv run mgnifam generate_families \
     --recruit_hit_length_percentage 0.9
 ```
 
-`--clusters_chunk` is a headerless TSV of `representative<TAB>member`.
+`--clusters_chunk` is a headerless TSV of `representative<TAB>member`. A repeated row counts
+once.
 `--fasta_file` must be an **uncompressed** FASTA — Easel cannot seek within a gzip
 stream — and its sequence names must be unique.
 

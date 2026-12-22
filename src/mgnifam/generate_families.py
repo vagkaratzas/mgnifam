@@ -1221,7 +1221,8 @@ def load_clusters(path: str | os.PathLike[str]) -> dict[str, list[str]]:
                 )
             representative, member = fields
             clusters.setdefault(representative, []).append(member)
-    return clusters
+    # A repeated row would give the first alignment the same name twice.
+    return {name: list(dict.fromkeys(members)) for name, members in clusters.items()}
 
 
 def parse_args(args: SequenceCollection[str] | None = None) -> argparse.Namespace:

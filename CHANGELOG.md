@@ -100,6 +100,9 @@ resolution may change results.
   symlinks and hard links, and the run stops before it writes or deletes anything. A rerun of
   chunk `a` also removed files of a chunk named like `a_1.2`; it now removes only its own
   ([#41](https://github.com/vagkaratzas/mgnifam/issues/41)).
+- A clusters file with the same row twice crashed that family (`duplicate names in alignment
+  sequences`) and made the chunk exit `3`. A repeated member now counts once
+  ([#50](https://github.com/vagkaratzas/mgnifam/issues/50)).
 - `compute_clans` could choose a clan's representative by rounding: two families with equal
   sums of Jaccard values could get sums that differ in the last digit, and the later name
   could win. The sum no longer depends on the order of adding

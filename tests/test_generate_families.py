@@ -487,6 +487,19 @@ def test_real_names_pass_and_can_be_read_back(tmp_path: Path) -> None:
         gf.check_record_name("x/3-50", 49)
 
 
+def test_a_repeated_cluster_row_changes_nothing(tmp_path: Path) -> None:
+    clusters, fasta = write_noisy_family(tmp_path, [f"p{i}" for i in range(1, 13)])
+    repeated = tmp_path / "repeated.tsv"
+    rows = clusters.read_text().splitlines(keepends=True)
+    repeated.write_text("".join([*rows, rows[1], "p1\tabsent\n", "p1\tabsent\n"]))
+    clusters.write_text("".join([*rows, "p1\tabsent\n"]))
+    once, twice = (
+        run_pipeline(tmp_path / path.stem, cli_args(path, fasta)) for path in (clusters, repeated)
+    )
+    assert (once / "chunk_families.tsv").read_text()
+    assert scientific_artifacts(twice) == scientific_artifacts(once)
+
+
 def test_slash_bearing_names_keep_their_identity_and_round_trip_their_coordinates() -> None:
     """A slash in a database name is identity, not a separator.
 
