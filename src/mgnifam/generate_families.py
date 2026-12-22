@@ -129,7 +129,7 @@ class Sequence(NamedTuple):
     seq: str
 
 
-Record = tuple[str, int, int, int]
+Record = tuple[str, int, int, int, float]
 
 
 class SizedIterator:
@@ -437,7 +437,7 @@ def search(
 
 
 def extract_records(top_hits: Any) -> list[Record]:
-    """Flatten a TopHits into (name, target_length, env_from, env_to) tuples.
+    """Flatten a TopHits into (name, target_length, env_from, env_to, i_evalue) tuples.
 
     Only hits and domains that cleared the pipeline's reporting thresholds are
     returned. Hits retain HMMER's ranking order, while each hit's domains are
@@ -456,7 +456,7 @@ def extract_records(top_hits: Any) -> list[Record]:
     across a batch would pin every result graph in memory.
     """
     return [
-        (hit.name, hit.length, domain.env_from, domain.env_to)
+        (hit.name, hit.length, domain.env_from, domain.env_to, domain.i_evalue)
         for hit in top_hits.reported
         for domain in sorted(hit.domains.reported, key=lambda domain: domain.score, reverse=True)
     ]
@@ -483,21 +483,28 @@ def filter_hits(
     qlen: int,
     exit_flag: bool,
     recruit_hit_length_percentage: float,
+    recruit_evalue_cutoff: float,
     indexed_sequences: IndexedSequences,
 ) -> list[Sequence]:
-    """Resolve hit records to sequences, keeping those whose envelope is long enough.
+    """Resolve hit records to sequences, keeping long envelopes or, at the end, significant domains.
 
     All returned names are encoded for internal alignment use. Partial targets are
     clipped and gain `/<env_from>_<env_to>` after that encoding, so masking `X` cannot
     collide with a literal database record named `X/<env_from>_<env_to>`.
 
-    `exit_flag` waives the length requirement. The exit branch calls this a second time
-    over the same records, which is why the records are cached rather than re-searched.
+    `exit_flag` replaces the length requirement by one on the domain's own i-Evalue: the
+    search applies `recruit_evalue_cutoff` to whole sequences only, so a good sequence also
+    reports its weak domains. The exit branch calls this a second time over the same
+    records, which is why the records are cached rather than re-searched.
     """
     filtered_sequences = []
-    for name, target_length, env_from, env_to in records:
+    for name, target_length, env_from, env_to, i_evalue in records:
         envelope_length = env_to - env_from + 1
-        if exit_flag or envelope_length >= recruit_hit_length_percentage * qlen:
+        if exit_flag:
+            keep = i_evalue <= recruit_evalue_cutoff
+        else:
+            keep = envelope_length >= recruit_hit_length_percentage * qlen
+        if keep:
             sequence = cast(Sequence, indexed_sequences.get(name))
             sequence = Sequence(encode_record_name(name), sequence.seq)
             if envelope_length < target_length:
@@ -823,6 +830,7 @@ class Family:
             self.qlen,
             False,
             options.recruit_hit_length_percentage,
+            options.recruit_evalue_cutoff,
             indexed_sequences,
         )
         if not filtered_sequences:
@@ -865,7 +873,7 @@ class Family:
         self.seed_msa = trimmed.digitize(ALPHABET)
 
     def finish(self, options: argparse.Namespace, indexed_sequences: IndexedSequences) -> None:
-        """Run the exit branch: relax the envelope filter, then build the full MSA.
+        """Run the exit branch: keep every significant domain, then build the full MSA.
 
         No new search is performed. The exit branch's model is always the one the last
         round already searched with -- on convergence because that is the round that
@@ -881,6 +889,7 @@ class Family:
             self.qlen,
             True,
             options.recruit_hit_length_percentage,
+            options.recruit_evalue_cutoff,
             indexed_sequences,
         )
         if not filtered_sequences:

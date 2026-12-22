@@ -106,6 +106,12 @@ earlier decisions and must not be used to reverse them.
   published model missed some of its own members. `run_hmmbuild()` also resets the model's RF
   line, which the builder copies from the previous round. Guard:
   `test_published_model_finds_the_published_members`.
+- The exit branch keeps a domain only if its own i-Evalue is at most
+  `--recruit_evalue_cutoff`. Legacy kept every reported domain, however weak, because the
+  search applies the cutoff to whole sequences. The length rule stays waived there, and the
+  rounds before look at length only, so `update_families --skip_refine` can lose a sequence
+  that it just recruited. Guards: `test_published_model_finds_the_published_members` and
+  `test_delta_reports_every_family_with_a_constant_column_count`.
 - `renumber_msa()` names both output alignments, so seed and full Stockholm files
   contain `#=GF ID <family>`. HMMER posterior annotations are omitted, but the RF line
   remains. Legacy's `renumber_sto_msa` stripped the family ID along with those annotations.

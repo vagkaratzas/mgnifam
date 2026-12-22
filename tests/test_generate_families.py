@@ -513,11 +513,17 @@ def test_seed_membership_counts_distinct_proteins_on_both_sides() -> None:
 
 
 def test_filter_hits_exit_filter_and_native_order() -> None:
-    records = [("b", 10, 2, 4), ("a", 10, 1, 10), ("b", 10, 5, 10)]
-    store = FakeSequences({"a": "A" * 10, "b": "B" * 10})
-    regular = gf.filter_hits(records, 10, False, 0.9, store)
-    exiting = gf.filter_hits(records, 10, True, 0.9, store)
-    assert [sequence.id for sequence in regular] == ["a"]
+    records = [
+        ("b", 10, 2, 4, 1e-3),
+        ("a", 10, 1, 10, 1e-9),
+        ("b", 10, 5, 10, 1e-5),
+        ("c", 10, 1, 10, 2e-3),
+    ]
+    store = FakeSequences({"a": "A" * 10, "b": "B" * 10, "c": "C" * 10})
+    regular = gf.filter_hits(records, 10, False, 0.9, 1e-3, store)
+    exiting = gf.filter_hits(records, 10, True, 0.9, 1e-3, store)
+    # Rounds look at length only, the exit at the domain i-Evalue only (inclusive).
+    assert [sequence.id for sequence in regular] == ["a", "c"]
     assert [sequence.id for sequence in exiting] == ["b/2_4", "a", "b/5_10"]
 
 
@@ -525,6 +531,7 @@ def family_options(**changes: object) -> argparse.Namespace:
     options = dict(
         cpus=1,
         recruit_hit_length_percentage=0.9,
+        recruit_evalue_cutoff=0.001,
         discard_min_rep_length=1,
         discard_max_rep_length=1000,
         max_seq_identity=0.8,
@@ -567,7 +574,7 @@ def test_masked_and_literal_names_coexist_through_emission(
         family.initialise(indexed, 1, 0.0)
         family.hmm = gf.run_hmmbuild(family.seed_msa, "probe")
         family.qlen = 10
-        family.records = [(name, 15 if name == "X" else 10, 1, 10) for name in names]
+        family.records = [(name, 15 if name == "X" else 10, 1, 10, 0.0) for name in names]
         options = family_options()
         family.advance(options, indexed, gf.MAX_ROUNDS)
         assert family.total_checked_sequences == set(names)
@@ -599,7 +606,7 @@ def test_masked_and_literal_names_coexist_through_emission(
 
         # Keeping only the literal record is a real loss of X.
         family.state = gf.FamilyState.RUNNING
-        family.records = [("X/1_10", 10, 1, 10)]
+        family.records = [("X/1_10", 10, 1, 10, 0.0)]
         family.finish(options, indexed)
         assert family.state is gf.FamilyState.DISCARDED
         assert family.discard_reason == "few seed sequences remained"
@@ -616,7 +623,7 @@ def test_small_msa_is_discarded_before_another_build(monkeypatch: pytest.MonkeyP
         "run_hmmbuild",
         lambda *_args, **_kwargs: pytest.fail("hmmbuild must not be called"),
     )
-    family = gf.Family("a", ["a", "b", "c"], hmm=object(), records=[("a", 4, 1, 4)])
+    family = gf.Family("a", ["a", "b", "c"], hmm=object(), records=[("a", 4, 1, 4, 0.0)])
     family.advance(family_options(), FakeSequences({"a": "AAAA"}), 1)
     assert family.state is gf.FamilyState.DISCARDED
     assert family.discard_reason == "too few sequences after redundancy filtering"
@@ -636,7 +643,7 @@ def test_final_round_leaves_the_searched_seed_in_place(monkeypatch: pytest.Monke
         lambda *_args, **_kwargs: pytest.fail("the final round must not re-align"),
     )
     family = gf.Family(
-        "a", ["a", "b", "c"], seed_msa=seed, hmm=object(), records=[("a", 4, 1, 4)], qlen=4
+        "a", ["a", "b", "c"], seed_msa=seed, hmm=object(), records=[("a", 4, 1, 4, 0.0)], qlen=4
     )
     family.advance(family_options(), FakeSequences({"a": "AAAA"}), gf.MAX_ROUNDS)
     assert family.state is gf.FamilyState.RUNNING
@@ -651,7 +658,7 @@ def test_converged_discard_is_not_recorded(tmp_path: Path, monkeypatch: pytest.M
         ["a", "b"],
         seed_msa=seed,
         hmm=object(),
-        records=[("a", 4, 1, 4)],
+        records=[("a", 4, 1, 4, 0.0)],
         qlen=4,
         total_checked_sequences={"a"},
     )
@@ -1480,13 +1487,14 @@ def test_unreported_hit_is_not_recruited_and_prefetch_matches(
         pyhmmer.easel.SSIReader(shared_index) as reader,
         pyhmmer.easel.SequenceFile(small_fasta, digital=False, index=reader) as indexed_file,
     ):
-        # exit_flag=True waives the envelope-length filter, so nothing but the reporting
-        # threshold can be keeping 6320430079 out.
+        # exit_flag=True waives the envelope-length filter, and an infinite cutoff the domain
+        # filter, so nothing but the reporting threshold can be keeping 6320430079 out.
         recruited = gf.filter_hits(
             gf.extract_records(streaming),
             streaming.query.M,
             True,
             0.9,
+            float("inf"),
             gf.IndexedSequences(indexed_file),
         )
     assert "6320430079" not in gf.unmask_sequence_names(recruited)
@@ -1499,23 +1507,25 @@ def test_extract_records_puts_top_scoring_domain_first() -> None:
         length=120,
         domains=SimpleNamespace(
             reported=[
-                SimpleNamespace(score=10.0, env_from=1, env_to=17),
-                SimpleNamespace(score=90.0, env_from=22, env_to=120),
+                SimpleNamespace(score=10.0, env_from=1, env_to=17, i_evalue=0.5),
+                SimpleNamespace(score=90.0, env_from=22, env_to=120, i_evalue=1e-20),
             ]
         ),
     )
     lower_hit = SimpleNamespace(
         name="lower",
         length=100,
-        domains=SimpleNamespace(reported=[SimpleNamespace(score=50.0, env_from=1, env_to=100)]),
+        domains=SimpleNamespace(
+            reported=[SimpleNamespace(score=50.0, env_from=1, env_to=100, i_evalue=1e-9)]
+        ),
     )
 
     records = gf.extract_records(SimpleNamespace(reported=[top_hit, lower_hit]))
 
     assert records == [
-        ("top", 120, 22, 120),
-        ("top", 120, 1, 17),
-        ("lower", 100, 1, 100),
+        ("top", 120, 22, 120, 1e-20),
+        ("top", 120, 1, 17, 0.5),
+        ("lower", 100, 1, 100, 1e-9),
     ]
 
 
@@ -1737,7 +1747,7 @@ def test_v2_full_tsv_end_to_end(
 
     metadata = csv_rows(v2_output / "v2_metadata.csv", gf.METADATA_HEADER)
     assert [line.split(",", 1)[0] for line in metadata] == [str(i) for i in range(1, 13)]
-    assert len((v2_output / "v2_families.tsv").read_text().splitlines()) == 405
+    assert len((v2_output / "v2_families.tsv").read_text().splitlines()) == 392
     for directory in gf.FAMILY_DIRECTORIES:
         assert len(list((v2_output / directory).iterdir())) == 12
     assert (v2_output / f"{v2_fasta.name}.ssi").is_file()
@@ -1747,6 +1757,9 @@ def test_published_model_finds_the_published_members(
     tmp_path: Path, fixture_directory: Path, v2_fasta: Path
 ) -> None:
     """The HMM on disk must be the model that recruited the family, not a second build.
+
+    Every member must also be a significant domain by itself, not only part of a sequence
+    that is.
 
     HMM files hold rounded numbers, so a border can move by a residue in principle; on this
     data none does. Runs with the default length limits, which keep all 14 families:
@@ -1763,21 +1776,25 @@ def test_published_model_finds_the_published_members(
     with pyhmmer.easel.SequenceFile(v2_fasta, digital=True, alphabet=gf.ALPHABET) as handle:
         targets = handle.read_block()
     lost = {}
+    weak = {}
     for name, expected in members.items():
         hmm_path = tmp_path / "hmm" / f"{name}.hmm.gz"
         with pyhmmer.plan7.HMMFile(hmm_path) as handle:
             hmm = handle.read()
         (hits,) = pyhmmer.hmmer.hmmsearch([hmm], targets, cpus=1, E=0.001, seed=42)
-        found = set()
+        found = {}
         for hit in hits.reported:
             parent, start = gf.split_slice_name(hit.name, hit.length) or (hit.name, 1)
             for domain in hit.domains.reported:
                 bounds = (domain.env_from, domain.env_to)
                 whole = parent == hit.name and bounds == (1, hit.length)
                 region = f"/{bounds[0] + start - 1}-{bounds[1] + start - 1}"
-                found.add(hit.name if whole else parent + region)
-        if expected - found:
-            lost[name] = expected - found
+                found[hit.name if whole else parent + region] = domain.i_evalue
+        if expected - found.keys():
+            lost[name] = expected - found.keys()
+        above = {member for member in expected & found.keys() if found[member] > 0.001}
+        if above:
+            weak[name] = above
 
         # The seed, the full alignment and the model must agree on the match columns.
         rows = [line.split() for line in gzip.decompress(hmm_path.read_bytes()).splitlines()]
@@ -1791,6 +1808,7 @@ def test_published_model_finds_the_published_members(
         assert full_rf.count("x") == hmm.M
         assert hmm.reference == "x" * hmm.M
     assert lost == {}
+    assert weak == {}
 
 
 def test_output_dir_override(
