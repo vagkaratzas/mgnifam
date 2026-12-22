@@ -47,6 +47,13 @@ exactly one test, and each survives a passing end-to-end run if you break it.
    asserts, and the failure it prevents is a silent wrong-sequence read from a stale
    index. Guard: `test_index_mismatch_guard_and_optimized_python`.
 
+`run_initial_msa()` wraps the pyfamsa call in `zeroed_new_memory()`, because the FAMSA inside
+pyfamsa 0.7.0 reads memory it never set. Keep it around that call only: for the whole process
+it would fill every large buffer. It works with glibc only. Remove it, with its tests and the
+note in `reproducibility.md`, once the lowest allowed pyfamsa contains the fix. Guards:
+`test_repeated_clusters_get_the_same_first_alignment` and
+`test_memory_is_zeroed_only_during_the_pyfamsa_call`.
+
 Also: `Family.advance()` and `Family.finish()` must stay side-effect free. Family ids are
 the rank among *successful* families in cluster-file order, so nothing may be written
 until a family's fate is known. All writing happens in `emit_family()`, called in cluster

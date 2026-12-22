@@ -11,6 +11,14 @@ pyhmmer, pyfamsa and pytrimal decide hit retention, alignment and serialised byt
 (`<chunk>.log` carries timestamps and is excluded from that contract. HMM files omit the
 `DATE` and `COM` lines, which are otherwise a wall-clock and an `argv` dump.)
 
+**For `generate_families` this holds with glibc only**: on most Linux systems, but not on
+macOS or on musl-based ones such as Alpine. pyfamsa 0.7.0 bundles a FAMSA that reads memory it
+never set, so the first seed alignment of a few clusters could depend on what the process did
+before. mgnifam therefore asks glibc to fill new memory with zeros during that alignment.
+On other systems those few clusters can still give another family from run to run. This
+workaround goes away once a pyfamsa release contains
+[the fix](https://github.com/althonos/pyfamsa/issues/12).
+
 `compute_clans` uses no aligner or HMM library. Its edges, clans and summary are
 integer-exact and byte-identical across `--cpus`, `--worker_memory_mb`, `--tmp_dir`, input
 order and `PYTHONHASHSEED`, on any dependency resolution.

@@ -35,6 +35,7 @@ nothing may be written until a family's fate is known. See `emit_family`.
 import argparse
 import contextlib
 import csv
+import ctypes
 import gzip
 import io
 import itertools
@@ -300,6 +301,23 @@ def missing_members(members: Iterable[str], indexed_sequences: IndexedSequences)
     return [name for name in members if indexed_sequences.get(name, missing_ok=True) is None]
 
 
+@contextlib.contextmanager
+def zeroed_new_memory() -> Generator[None]:
+    """Fill newly allocated memory with zeros, as pyfamsa reads some of it before setting it.
+
+    shortcut: glibc only, a no-op elsewhere; remove once pyfamsa bundles a fixed FAMSA.
+    """
+    mallopt = getattr(ctypes.CDLL(None), "mallopt", None)
+    if mallopt is None:
+        yield
+        return
+    mallopt(-6, 255)  # M_PERTURB; glibc writes the complement of the value, so zeros
+    try:
+        yield
+    finally:
+        mallopt(-6, 0)
+
+
 def run_initial_msa(
     members: Iterable[str], indexed_sequences: IndexedSequences, cpus: int
 ) -> pyhmmer.easel.DigitalMSA | None:
@@ -325,7 +343,9 @@ def run_initial_msa(
         return None
     # FAMSA's output is independent of the thread count, so honouring `cpus` costs
     # nothing in reproducibility. Legacy used every core regardless of the allocation.
-    alignment = pyfamsa.Aligner(threads=cpus).align(sequences)
+    # Zeroed only here: for the whole process it would fill every large buffer.
+    with zeroed_new_memory():
+        alignment = pyfamsa.Aligner(threads=cpus).align(sequences)
     return pyfamsa_to_pyhmmer(alignment)
 
 

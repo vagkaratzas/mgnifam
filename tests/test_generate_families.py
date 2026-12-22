@@ -24,6 +24,7 @@ import io
 import json
 import logging
 import os
+import platform
 import random
 import subprocess
 import sys
@@ -32,6 +33,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pyfamsa
 import pyhmmer
 import pytest
 
@@ -1179,6 +1181,69 @@ def test_residues_pyfamsa_rejects_still_give_a_family(tmp_path: Path, residue: s
         assert {name: row.replace("-", "").replace(".", "").upper() for name, row in rows} == (
             sequences
         )
+
+
+# Three real transporters whose first alignment depended on what the process did before.
+UNSTABLE_CLUSTER = {
+    "s0": "MYRRKGRGIKPWMGAGAAFAALVWLVFALGDTLTPFAVAAVLAYVLDPLVEWLQKKGLNRASASMSVMVFSLILLLALLL"
+    "IIVPMLVGQFNNLASRLPQLIGFMQNTLLPWLKNTIGGYVEIDQASIIAWLQAHTGELSNALKAWFPVLMRQGGNIVSSI"
+    "GNLLLLPLLLYYFLLDWQRWSCGIAKLVPRRFAGAYTRITGNLNEVLGEFLRGQLLVMLIMGLVYGLGLVLVGLDSGFAI"
+    "GMLAGILVFVPYLGAFTGLLLATVAALLQFGSWNGILSVWAVFAVGQFLESFFITPKIVGDRIGLSPFWVIFSLMAFGQL"
+    "MGFVGMLAGLPLAAVTLVLLREGVQKYFAGSFYRGR",
+    "s1": "MVSRTGRTHLPLVDSLKEKLPYILCGLLALAGVLLVWSLGSTFLPVLLALILAYVLNPLVTWLEARRVPRVAAVLLVMAL"
+    "IVVVTAGAVTFFAVSIQKEVARVEINLPAYATRLYDLIPGQAKAYLEIETPDKLYARIDSLVDELRGASFDLVKGALGVV"
+    "QRAFSSTLGFLLTVAGYFITPVYLYYFLADLPRLRDGIMALVPGRARDRAAMLGSEIDGVLSGFVRGQLAVCAILAVLYS"
+    "IGLVMIGIDLAIVIGSLSGFLFIIPYVGTVFGIVVSMIMAFLKFHDMLHPLLCLGWFAIVQAIEGALITPAVVGNTVGLH"
+    "PVVAILALFIGGQWFGIFGMLLAVPVAAVIKVLLRHGVEWYRATPFFERP",
+    "s2": "MILTPEAEIAQFLRRLKWAAVIVGVLWVVSLLSPILTPFVLALLLAWLGDPLVDRIERAGRSRNMAVTLVFILMVLLVVL"
+    "ALMILVPMMERQIMTLIDALPQMRDWAIGTAIPWLQRRTGVELMGWLDPERLIEWIRSHWEQAGGVAKTFFGYVSRSGFA"
+    "MVTWVINLALLPILAFYFLRDWDRMVERVAAVIPRAYIGTVSRLALESNDVLGGFIRGQFLVMLALGAIYATGLSIIGLN"
+    "LGLLIGIIAGFISFIPYLGATTGIVLALLAAIVQAQGFDLKLLIGVGVVFTVGQLLESYVLTPRIVGDKIGLHPVAVIFA"
+    "VMAGGQLFGFLGMLLALPVAAVANVLLRYAHERYTQSDLYAGERAGIVLQSGPERSVIIDASKDADRS",
+}
+
+
+@pytest.mark.skipif(platform.libc_ver()[0] != "glibc", reason="new memory is zeroed on glibc only")
+def test_repeated_clusters_get_the_same_first_alignment(tmp_path: Path) -> None:
+    """Without the zeroed memory this fails in most runs, not in all."""
+    fasta = tmp_path / "db.fa"
+    fasta.write_text("".join(f">{name}\n{seq}\n" for name, seq in UNSTABLE_CLUSTER.items()))
+    clusters = tmp_path / "clusters.tsv"
+    clusters.write_text("".join(f"r{i}\t{name}\n" for i in range(20) for name in UNSTABLE_CLUSTER))
+
+    output = run_pipeline(tmp_path / "run", cli_args(clusters, fasta))
+
+    seeds = Counter()
+    for path in (output / "seed_msa").glob("*.sto.gz"):
+        with pyhmmer.easel.MSAFile(path) as msa_file:
+            seeds[tuple(msa_file.read().alignment)] += 1
+    assert list(seeds.values()) == [20]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_memory_is_zeroed_only_during_the_pyfamsa_call(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    calls: list[object] = []
+
+    class Aligner(pyfamsa.Aligner):
+        def align(self, sequences):
+            calls.append("align")
+            if fails:
+                raise RuntimeError("alignment failed")
+            return super().align(sequences)
+
+    libc = SimpleNamespace(mallopt=lambda *args: calls.append(args))
+    monkeypatch.setattr(gf.ctypes, "CDLL", lambda name: libc)
+    monkeypatch.setattr(gf.pyfamsa, "Aligner", Aligner)
+    indexed = SimpleNamespace(
+        get=lambda name, missing_ok: gf.Sequence(name, UNSTABLE_CLUSTER[name])
+    )
+
+    with pytest.raises(RuntimeError) if fails else contextlib.nullcontext():
+        gf.run_initial_msa(UNSTABLE_CLUSTER, indexed, 1)
+
+    assert calls == [(-6, 255), "align", (-6, 0)]
 
 
 def test_console_script_returns_three_after_a_contained_family_crash(

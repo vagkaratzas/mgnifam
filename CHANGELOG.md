@@ -45,6 +45,12 @@ resolution may change results.
 
 ### Fixed
 
+- **Some clusters gave another family from run to run, or with another `--batch_size` or
+  `--cpus`.** pyfamsa 0.7.0 reads memory that it never set, so the first seed alignment could
+  depend on what the process did before. New memory is now filled with zeros during that
+  alignment ([#36](https://github.com/vagkaratzas/mgnifam/issues/36)). This works with glibc
+  only, not on macOS or musl, and will be removed once pyfamsa ships
+  [the fix](https://github.com/althonos/pyfamsa/issues/12).
 - A cluster with a member containing selenocysteine (`U`), pyrrolysine (`O`) or the
   ambiguity code `J` no longer fails with an internal error, which lost that family and made
   the chunk exit `3`. These letters are treated as `X` in the cluster's first alignment only;
