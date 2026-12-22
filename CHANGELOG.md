@@ -13,6 +13,8 @@ dependency versions pinned in `uv.lock` (`uv sync --frozen`). Installing from Py
 pyhmmer, pyfamsa and pytrimal within their declared ranges instead, and a different
 resolution may change results.
 
+## [Unreleased]
+
 ## [5.0.0] - 2026/12/22
 
 ### Added
