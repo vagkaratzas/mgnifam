@@ -13,6 +13,119 @@ dependency versions pinned in `uv.lock` (`uv sync --frozen`). Installing from Py
 pyhmmer, pyfamsa and pytrimal within their declared ranges instead, and a different
 resolution may change results.
 
+## [5.0.0] - 2026/12/22
+
+### Added
+
+- **`generate_families` reports cluster members that are not in the FASTA.** They are still
+  skipped, but the log now has one `WARNING` per affected family, with the count and the first
+  three names, and `<chunk>_mgnifam_stats.json` gains `families.missing_members` and
+  `families.with_missing_members`. Names in the wrong form used to discard families without any
+  sign that the input was at fault. No family changes.
+
+### Changed
+
+- **Breaking: a family id is `<chunk>_<n>`, not `<n>`,** in `<chunk>_families.tsv`,
+  `<chunk>_metadata.csv` and `<chunk>_converged.txt`, as in the names of the HMM and
+  alignment files. Every chunk used to start at `1`, so `compute_clans` took family `1` of
+  two chunks as one family and exited without an error
+  ([#39](https://github.com/vagkaratzas/mgnifam/issues/39)).
+  A script that reads these ids as numbers must treat them as strings, or take the number
+  after the last `_`. A script that builds a file name as `<chunk>_<id>` must use the id
+  alone. Outputs of earlier releases keep the plain numbers: prefix them with their chunk id
+  before you pass them to `compute_clans` together with other chunks.
+- **Breaking: only `<protein>/<start>-<end>` names a slice of a protein.**
+  `<protein>_<start>_<end>` is now an ordinary protein name. It used to be read as a slice
+  whenever its numbers matched the sequence length, which can happen by chance: `BU_61_180`,
+  a protein of 120 residues, was reported as residues 61–180 of a protein `BU`.
+  If your FASTA holds slices named with underscores, rename them before clustering, so that
+  the cluster members match. Otherwise nothing fails, but coordinates are reported within the
+  slice instead of the protein. Use this only if every name ending in `_<int>_<int>` is a
+  slice:
+
+  ```bash
+  sed -E '/^>/ s/^>([^ ]+)_([0-9]+)_([0-9]+)( |$)/>\1\/\2-\3\4/' old.fasta > new.fasta
+  ```
+- **Breaking: sequence names that the output files would give another meaning are refused**
+  ([#40](https://github.com/vagkaratzas/mgnifam/issues/40)). A name that starts with `#` or
+  `//` made members disappear from the Stockholm files. A name that ends like a region but is
+  not one, such as `p12/1-3` for a protein of 120 residues or `x/0-2`, was read by
+  `compute_clans` as part of another protein. `generate_families` and `update_families` now
+  discard a family that uses such a sequence, name it in the log and exit with `3`.
+  `compute_clans` checks every name of `--fasta_file`, which it now reads whenever it is given,
+  and exits with `2`. Rename such sequences in the FASTA and in the clusters file.
+- **Breaking: `--max_gap_occupancy` is now `--min_column_occupancy`,** in `generate_families`
+  and `update_families`, with no alias
+  ([#43](https://github.com/vagkaratzas/mgnifam/issues/43)). The old name read as a maximum
+  share of gaps, but the value is the share of rows with a residue that an outer column must
+  exceed. Only the name changes: pass the same number as before. The default of `0.5` and the
+  results stay the same. The stats file lists the value under the new name.
+- **The first seed alignment is end-clipped like every later one** (`--min_column_occupancy`).
+  A few members much longer than the rest used to stretch the first model, so almost no
+  sequence covered `--recruit_hit_length_percentage` of it and the cluster was discarded.
+  Such clusters now give a family. This can change which families any cluster gives, and
+  their members.
+- The documentation no longer says that `<chunk>_reps.fasta.gz` can be the next run's database
+  as it is: two families can have the same representative, and repeated names are refused.
+
+### Fixed
+
+- **Some clusters gave another family from run to run, or with another `--batch_size` or
+  `--cpus`.** pyfamsa 0.7.0 reads memory that it never set, so the first seed alignment could
+  depend on what the process did before. New memory is now filled with zeros during that
+  alignment ([#36](https://github.com/vagkaratzas/mgnifam/issues/36)). This works with glibc
+  only, not on macOS or musl, and will be removed once pyfamsa ships
+  [the fix](https://github.com/althonos/pyfamsa/issues/12).
+- **The published HMM was not always the model that found the members.** It was built a second
+  time for publishing, which could give slightly different numbers, so searching with it missed
+  a few of the family's own members or moved their borders. The model of the last search is now
+  published. The HMMs of some families change, and with them `consensus_sequence` in the
+  metadata; members, seed and full alignments of `generate_families` do not
+  ([#37](https://github.com/vagkaratzas/mgnifam/issues/37)). `update_families` without
+  `--skip_refine` is fixed in the same way; an update that starts from the changed models can
+  give other members.
+- **Final members could be domains that are not significant.** `--recruit_evalue_cutoff` was
+  applied to whole sequences only, so a sequence that passed also brought in its weak domains,
+  some with an E-value in the thousands. Each domain in the final membership must now pass the
+  cutoff by itself (i-Evalue); the rounds before are unchanged. Families lose such members, and
+  a family can now be discarded because too few of its starting members remain. On the test
+  data, 591 members become 569 and all 14 families stay. In `update_families --skip_refine`, a
+  family can lose a sequence that it had just recruited, so `retention` can be below 1, and
+  below `--discard_min_starting_membership` the family is discarded
+  ([#38](https://github.com/vagkaratzas/mgnifam/issues/38)).
+- A cluster with a member containing selenocysteine (`U`), pyrrolysine (`O`) or the
+  ambiguity code `J` no longer fails with an internal error, which lost that family and made
+  the chunk exit `3`. These letters are treated as `X` in the cluster's first alignment only;
+  the written alignments and sequences keep the original letters. Other clusters are
+  unaffected.
+- **A family's representative could be a fragment, or many times longer than the model.** It
+  was the best domain of the top-scoring sequence, and a sequence score sums over domains, so
+  repeat proteins often came first. The representative is now the best-ranked member whose
+  length is between `--recruit_hit_length_percentage` and 1.5 times the model length; when no
+  member fits, it is chosen as before. It is the first row of the full alignment, so the order
+  of the members changes with it; the members do not. Families that were discarded only for
+  the length of such a representative can now be kept. In MGnifams 1.1, 6,800 of 34,419
+  representatives would change
+  ([#23](https://github.com/vagkaratzas/mgnifam/issues/23)).
+- **End clipping of a large alignment no longer takes gigabytes of memory**
+  ([#49](https://github.com/vagkaratzas/mgnifam/issues/49)).
+- **`generate_families` could overwrite its own input, or delete another chunk's files.** Only
+  the stats file was checked against the inputs, so a clusters file named like another output,
+  such as `<chunk>_families.tsv`, was replaced. Every output is now checked, also through
+  symlinks and hard links, and the run stops before it writes or deletes anything. A rerun of
+  chunk `a` also removed files of a chunk named like `a_1.2`; it now removes only its own
+  ([#41](https://github.com/vagkaratzas/mgnifam/issues/41)).
+- A clusters file with the same row twice crashed that family (`duplicate names in alignment
+  sequences`) and made the chunk exit `3`. A repeated member now counts once
+  ([#50](https://github.com/vagkaratzas/mgnifam/issues/50)).
+- `compute_clans` could choose a clan's representative by rounding: two families with equal
+  sums of Jaccard values could get sums that differ in the last digit, and the later name
+  could win. The sum no longer depends on the order of adding
+  ([#42](https://github.com/vagkaratzas/mgnifam/issues/42)).
+- A `compute_clans` run that failed while setting up its scratch directory left an earlier
+  run's summary in place, which looks like a finished run. It now removes it
+  ([#41](https://github.com/vagkaratzas/mgnifam/issues/41)).
+
 ## [4.1.0] - 2026/11/05
 
 ### Added

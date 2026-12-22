@@ -13,17 +13,17 @@ One file per family, so one directory each:
 
 | path | contents |
 |---|---|
-| `seed_msa/<chunk>_<id>.sto.gz` | seed alignment |
-| `full_msa/<chunk>_<id>.sto.gz` | full alignment |
-| `hmm/<chunk>_<id>.hmm.gz` | the family model |
-| `rf/<chunk>_<id>.txt` | reference-annotation line |
+| `seed_msa/<chunk>_<n>.sto.gz` | seed alignment |
+| `full_msa/<chunk>_<n>.sto.gz` | full alignment |
+| `hmm/<chunk>_<n>.hmm.gz` | the family model: the one whose search found the members |
+| `rf/<chunk>_<n>.txt` | reference-annotation line of the seed alignment: `x` marks the model's match columns |
 
 One file per chunk, so flat in the output root:
 
 | path | contents |
 |---|---|
 | `<chunk>_reps.fasta.gz` | one representative per family |
-| `<chunk>_families.tsv` | `family_id<TAB>sequence` |
+| `<chunk>_families.tsv` | `family_id<TAB>sequence`, one row per member |
 | `<chunk>_metadata.csv` | one row per family |
 | `<chunk>_successful.txt` | representatives that produced a family |
 | `<chunk>_discarded.csv` | one row per discarded cluster |
@@ -31,7 +31,14 @@ One file per chunk, so flat in the output root:
 | `<chunk>_mgnifam_stats.json` | run summary for [MultiQC](#multiqc); present only after a completed run |
 | `<chunk>.log` | run log: a line per batch and round, and a line per family per stage with its duration |
 
-Family ids are a 1-based rank among *successful* families, in cluster-file order.
+A family id is `<chunk>_<n>`, where `<n>` is the family's 1-based rank among *successful*
+families, in cluster-file order. The per-family file names, `_families.tsv`,
+`_metadata.csv`, `_converged.txt` and the header of each `_reps.fasta` record all use it,
+so ids stay distinct when chunks with different `--chunk_id` values are read together.
+
+Input files must not overlap output paths, including through symlinks or hard links: the run
+stops before it writes or deletes anything. A rerun first removes the per-family files of its
+own `--chunk_id`, and leaves those of other chunks in place.
 
 Both CSVs carry a header row, so they load with `pandas.read_csv` as they are:
 
@@ -54,8 +61,9 @@ separated into `rep_region`.
 `rep_region` is `<start>-<end>` on the parent protein, or `-` when the
 representative spans a whole unsliced record. Those two columns together are the
 `<base>/<start>-<end>` spelling from [Sequence names](/mgnifam/guides/generate-families/#sequence-names), which is also how `<chunk>_reps.fasta` names its
-records. The representative is the highest-scoring
-reported domain of HMMER's top-ranked hit. The header is written before the run starts, so
+records. The representative is the first member, in HMMER's ranking order, whose length is
+between `--recruit_hit_length_percentage` and 1.5 times the model length. When no member
+fits, it is the highest-scoring domain of the top-ranked hit. The header is written before the run starts, so
 a chunk that produces no families still yields a parseable file.
 
 ## Exit status
@@ -68,14 +76,15 @@ stopped:
 | `0` | Chunk completed. Every family landed on exactly one side of the split (discarded or successful). Output is complete and safe to consume. |
 | `1` | Fatal: the run died before finishing. **Output is incomplete and must not be consumed** — re-run the chunk. This is what a dead output sink (ENOSPC, EIO) produces, because the discard re-emit cannot record its own failure. |
 | `2` | Usage error from `argparse`. Nothing ran. |
-| `3` | Chunk completed, but one or more families died of an internal error and were recorded as discards. Output is complete and self-consistent, but those clusters produced no family — re-run the chunk once the cause is fixed, or accept the loss. |
+| `3` | Chunk completed, but one or more families died of an internal error, or used a [refused sequence name](/mgnifam/guides/generate-families/#sequence-names), and were recorded as discards. Output is complete and self-consistent, but those clusters produced no family — re-run the chunk once the cause is fixed, or accept the loss. |
 
 ## MultiQC
 
 Every completed run (exit `0` or `3`) writes one `<chunk>_mgnifam_stats.json`: counts of
-families in, successful, discarded, converged and crashed; discard reasons; and
-`{value: count}` histograms of seed-MSA size, full-MSA size, model length and
-representative length. It is read back from
+families in, successful, discarded, converged and crashed; cluster members not in the FASTA
+(`missing_members`) and the families that have any (`with_missing_members`); discard reasons;
+and `{value: count}` histograms of seed-MSA size, full-MSA size, model length and
+representative length. Apart from the missing members, it is read back from
 the chunk's own CSVs, so it never disagrees with them. One chunk is one MultiQC sample, and
 MultiQC merges a pipeline's chunks into one report.
 

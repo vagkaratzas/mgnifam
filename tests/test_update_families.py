@@ -400,10 +400,10 @@ def test_delta_reports_every_family_with_a_constant_column_count(
     for row in rows:
         if row["family_id"] in successful:
             assert row["outcome"] == "successful"
-            # Retention is 1.0 by construction: the yardstick is round 1's own recruits,
-            # and the exit branch re-filters the same records with the length requirement
-            # waived, so it can only be a superset.
-            assert float(row["retention"]) == 1.0
+            # The yardstick is round 1's own recruits. 1_1 loses one of them, 772706111: the
+            # sequence passes the E-value cutoff (7e-4), but its only domain does not (1.1e-3).
+            expected = 17 / 18 if row["family_id"] == "1_1" else 1.0
+            assert float(row["retention"]) == expected
             assert row["rounds_run"] == "1"
             assert row["model_length_before"] == row["model_length_after"]
 
@@ -691,6 +691,38 @@ def test_input_library_cannot_alias_an_aggregate(
     assert list(output.iterdir()) == [source]
 
 
+@pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink"])
+@pytest.mark.parametrize("name", ["9_updated_families.tsv", "9_updated.log"])
+def test_input_fasta_cannot_alias_an_aggregate(
+    tmp_path: Path, generated: Path, small_fasta: Path, name: str, alias: str
+) -> None:
+    destination = tmp_path / "out" / name
+    destination.parent.mkdir()
+    fasta = destination if alias == "direct" else tmp_path / "db.fa"
+    fasta.write_bytes(small_fasta.read_bytes())
+    if alias == "symlink":
+        destination.symlink_to(fasta)
+    elif alias == "hardlink":
+        destination.hardlink_to(fasta)
+    with pytest.raises(ValueError, match="overlaps an input"):
+        update(generated / "hmm", fasta, tmp_path / "out", "--skip_refine")
+    assert fasta.read_bytes() == small_fasta.read_bytes()
+    assert list(destination.parent.iterdir()) == [destination]
+
+
+def test_another_chunks_family_file_is_never_deleted(
+    tmp_path: Path, generated: Path, small_fasta: Path
+) -> None:
+    """The names of the updated families start the same way as the foreign one."""
+    foreign = tmp_path / "out" / "hmm" / f"{family_names(generated)[0]}.2_1.hmm.gz"
+    foreign.parent.mkdir(parents=True)
+    foreign.write_bytes(b"another chunk")
+    with pytest.raises(ValueError, match="does not update"):
+        update(generated / "hmm", small_fasta, tmp_path / "out", "--skip_refine")
+    assert foreign.read_bytes() == b"another chunk"
+    assert [p for p in (tmp_path / "out").rglob("*") if p.is_file()] == [foreign]
+
+
 def test_round_one_recruits_are_adopted_as_members_exactly_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -708,7 +740,7 @@ def test_round_one_recruits_are_adopted_as_members_exactly_once(
         ]
     )
     monkeypatch.setattr(generate_families, "filter_hits", lambda *_a, **_k: next(rounds))
-    options = SimpleNamespace(recruit_hit_length_percentage=0.9)
+    options = SimpleNamespace(recruit_hit_length_percentage=0.9, recruit_evalue_cutoff=0.001)
     family = generate_families.Family(
         representative="1_7", members=[], adopt_recruits_as_members=True
     )

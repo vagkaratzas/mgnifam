@@ -8,7 +8,7 @@ recruits from the larger database and picks up every fix in the shared code path
 Re-deriving the same families by reconstructing a cluster TSV from `<chunk>_families.tsv`
 does not work, and fails quietly rather than loudly: those members are recorded in
 parent-protein coordinates (`<protein>/<start>-<end>`) while the FASTA holds fragments
-(`<protein>_<start>_<end>`), `run_initial_msa` skips unresolvable members silently, and
+under other names, `run_initial_msa` skips unresolvable members silently, and
 `check_seed_membership` divides by members that no longer exist in the new release. The
 stored HMMs are the state that route spends its first round reconstructing.
 
@@ -21,13 +21,14 @@ Three things shape this module, and each was a decision rather than an accident:
 2. **Round 1 searches with the loaded model, not one built from a seed.** A seed cannot be
    recovered from an HMM, and refine mode does not need one: round 1 can never converge
    (`Family.total_checked_sequences` starts empty), so `advance` always produces the seed
-   the later rounds and the final hand build require.
+   the later rounds build from and the output publishes.
 
 3. **The starting membership is round 1's own recruits.** There is no cluster to score a
    refined family against, so the trusted old model's first-round recruitment becomes the
    yardstick. Both sides of the comparison are then fragment names from the new database,
    which is what makes `check_seed_membership` correct here. Under `--skip_refine` there
-   are no later rounds, so retention is 1.0 by construction and the check is a no-op.
+   are no later rounds, so retention falls below 1.0 only when a recruit has no domain
+   that is significant by itself, which only the exit branch checks.
 """
 
 import argparse
@@ -45,6 +46,7 @@ import pyhmmer
 
 from mgnifam.generate_families import (
     ALPHABET,
+    ARTIFACT_SUFFIXES,
     CHUNK_PATTERN,
     DISCARDED_HEADER,
     EXIT_CRASHED_FAMILIES,
@@ -67,6 +69,7 @@ from mgnifam.generate_families import (
     histogram,
     is_gzipped,
     metadata_histograms,
+    reject_input_aliases,
     resolve_index,
     run_hmmbuild,
     search,
@@ -87,9 +90,6 @@ NO_HITS = "no hits in the new database"
 # and CSV-column corruption. Only "." and ".." get through it, and they are rejected by name.
 FAMILY_NAME_PATTERN = CHUNK_PATTERN
 TRAVERSAL_NAMES = frozenset({".", ".."})
-# Every artifact this command can write, by directory. Used to clear a previous run's
-# output exactly, without a glob that could match a name it does not own.
-ARTIFACT_SUFFIXES = {"rf": ".txt", "hmm": ".hmm.gz", "seed_msa": ".sto.gz", "full_msa": ".sto.gz"}
 
 
 @dataclass
@@ -188,7 +188,7 @@ def validate_inputs(options: argparse.Namespace) -> list[tuple[str, pyhmmer.plan
     for name in (
         "discard_min_starting_membership",
         "max_seq_identity",
-        "max_gap_occupancy",
+        "min_column_occupancy",
         "recruit_hit_length_percentage",
     ):
         if not 0 <= getattr(options, name) <= 1:
@@ -243,8 +243,6 @@ def validate_output_paths(options: argparse.Namespace, names: set[str]) -> None:
     inputs.append(Path(options.fasta_file))
     if options.fasta_index:
         inputs.append(Path(options.fasta_index))
-    resolved_inputs = {p.resolve() for p in inputs}
-    input_inodes = {(p.stat().st_dev, p.stat().st_ino) for p in inputs}
     root = options.output_dir
     destinations = [
         root / directory / f"{name}{suffix}"
@@ -268,11 +266,7 @@ def validate_output_paths(options: argparse.Namespace, names: set[str]) -> None:
     destinations.append(root / f"{prefix}.log")
     if not options.fasta_index:
         destinations.append(root / f"{Path(options.fasta_file).name}.ssi")
-    for path in destinations:
-        if path.resolve() in resolved_inputs or (
-            path.exists() and (path.stat().st_dev, path.stat().st_ino) in input_inodes
-        ):
-            raise ValueError(f"output path {path} overlaps an input file")
+    reject_input_aliases(destinations, inputs)
 
 
 def prepare_output_directories(
@@ -324,7 +318,7 @@ def parse_args(args: SequenceCollection[str] | None = None) -> argparse.Namespac
         "--skip_refine",
         action="store_true",
         help="recruit once and align; do not rebuild the seed MSA or the model. "
-        "Makes --max_seq_identity, --max_seed_seqs and --max_gap_occupancy inert.",
+        "Makes --max_seq_identity, --max_seed_seqs and --min_column_occupancy inert.",
     )
     parser.add_argument("-p", "--cpus", type=int, default=8)
     parser.add_argument(
@@ -338,7 +332,7 @@ def parse_args(args: SequenceCollection[str] | None = None) -> argparse.Namespac
     parser.add_argument("--discard_min_starting_membership", type=float, default=0.9)
     parser.add_argument("--max_seq_identity", type=float, default=0.8)
     parser.add_argument("--max_seed_seqs", type=int, default=2000)
-    parser.add_argument("--max_gap_occupancy", type=float, default=0.5)
+    parser.add_argument("--min_column_occupancy", type=float, default=0.5)
     parser.add_argument("--recruit_evalue_cutoff", type=float, default=0.001)
     parser.add_argument("--recruit_hit_length_percentage", type=float, default=0.9)
     parser.add_argument("--fasta_index")
@@ -384,14 +378,16 @@ def recruit_only(
 
     This is `advance`'s opening -- the same filter, the same empty-recruitment discard --
     stopping where `advance` would start rebuilding a seed for a round that will not
-    happen. `finish` is then reused unchanged: it re-filters the cached records with the
-    envelope requirement waived, exactly as it does for a converged family.
+    happen. `finish` is then reused unchanged: it re-filters the cached records by domain
+    i-Evalue instead of envelope length, exactly as it does for a converged family. It can
+    therefore drop a sequence recruited here.
     """
     filtered_sequences = filter_hits(
         family.records,
         family.qlen,
         False,
         options.recruit_hit_length_percentage,
+        options.recruit_evalue_cutoff,
         indexed,
     )
     if not filtered_sequences:
@@ -573,12 +569,8 @@ def main(args: SequenceCollection[str] | None = None) -> None:
                 for family in active:
                     with family_guard(family, logger, "the exit branch"):
                         family.finish(options, indexed_sequences)
-                for family, (_, loaded_hmm) in zip(active, batch, strict=True):
+                for family in active:
                     name = family.representative
-                    # Under --skip_refine the model is unchanged, so the one that was
-                    # searched with is written out; re-serialising it rather than copying
-                    # the input file is what drops a legacy DATE/COM stamp.
-                    final_hmm = loaded_hmm if options.skip_refine else None
                     emitted = False
                     with family_guard(family, logger, "artifact writing"):
                         success_count = emit_family(
@@ -587,8 +579,6 @@ def main(args: SequenceCollection[str] | None = None) -> None:
                             options.chunk_id,
                             writers,
                             family_name=name,
-                            family_id=name,
-                            final_hmm=final_hmm,
                             delta_row=delta_row(deltas[name], family),
                         )
                         emitted = True
@@ -601,7 +591,6 @@ def main(args: SequenceCollection[str] | None = None) -> None:
                             options.chunk_id,
                             writers,
                             family_name=name,
-                            family_id=name,
                             delta_row=delta_row(deltas[name], family),
                         )
                 indexed_sequences.clear()

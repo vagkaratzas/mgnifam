@@ -1,4 +1,5 @@
 import gzip
+import math
 import os
 import random
 import subprocess
@@ -100,11 +101,11 @@ def oracle(rows: FAMILY_ROWS, lengths: dict[str, int], chunk: str = "t", **flags
                 )
             if Fraction(i, union) >= clan_jaccard:
                 clan_edges.append((a, b, i / union))
-    degree: dict[str, float] = defaultdict(float)
-    for a, _, weight in clan_edges:
-        degree[a] += weight
-    for _, b, weight in clan_edges:
-        degree[b] += weight
+    weights: dict[str, list[float]] = defaultdict(list)
+    for a, b, weight in clan_edges:
+        weights[a].append(weight)
+        weights[b].append(weight)
+    degree = {family: math.fsum(values) for family, values in weights.items()}
     graph: dict[str, set[str]] = defaultdict(set)
     for a, b, _ in clan_edges:
         graph[a].add(b)
@@ -184,6 +185,26 @@ def test_whole_protein_member_takes_its_length_from_the_fasta(tmp_path: Path, ca
     assert code == 2 and "'P'" in error and not (tmp_path / "missing").exists()
 
 
+@pytest.mark.parametrize("name", ["#P", "//P", "P/1-3", "P/0-39"])
+def test_fasta_names_are_checked_without_bare_members(tmp_path: Path, capsys, name: str) -> None:
+    members = write_members(tmp_path / "m.tsv", [("A", "P/1-3"), ("B", "P/1-40")])
+    # In the middle and at the end: the last record is closed by its own branch.
+    for lengths in ({name: 40, "Q": 5}, {"Q": 5, name: 40}):
+        fasta = write_fasta(tmp_path / "db.fa", lengths)
+        code, root = run(tmp_path, [members], "-f", str(fasta))
+        assert code == 2 and repr(name) in capsys.readouterr().err
+        assert not root.exists()
+
+
+def test_real_fasta_names_pass_and_leave_region_results_alone(tmp_path: Path) -> None:
+    members = write_members(tmp_path / "m.tsv", [("A", "x/3-50"), ("B", "x/3-40")])
+    lengths = {"sp|P12345|NAME": 9, "MGYP000000000001": 9, "WP_012345678.1": 9, "x/3-50": 48}
+    fasta = write_fasta(tmp_path / "db.fa", lengths)
+    code, root = run(tmp_path, [members], "-f", str(fasta))
+    assert code == 0
+    assert outputs(root) == outputs(run(tmp_path, [members], out="without")[1])
+
+
 def test_repeat_domains_and_duplicate_rows_count_once(tmp_path: Path) -> None:
     rows = [("A", "P/1-10"), ("A", "P/5-20"), ("A", "P/5-20"), ("A", "P/21-30"), ("B", "P/1-30")]
     code, root = run(tmp_path, [write_members(tmp_path / "m.tsv", rows)])
@@ -239,6 +260,16 @@ def test_clan_representative_ordering_and_exact_thresholds(tmp_path: Path) -> No
     assert edges(root)[("F", "G")][2] == "0.500000"
     _, strict = run(tmp_path, [tmp_path / "m.tsv"], "--clan_jaccard", "0.500001", out="strict")
     assert ("t_clan_3", "F", "True") not in clans(strict)
+
+
+def test_equal_families_tie_whatever_order_their_edges_are_added_in(tmp_path: Path) -> None:
+    # B and D are the same family, but adding their equal weights in edge order rounds apart.
+    rows = [("A", "p/1-3"), ("B", "p/1-5"), ("C", "p/1-4"), ("D", "p/1-5")]
+    code, root = run(tmp_path, [write_members(tmp_path / "m.tsv", rows)])
+    assert code == 0
+    assert [family for _, family, representative in clans(root) if representative == "True"] == [
+        "B"
+    ]
 
 
 def test_pair_orientation_does_not_follow_sweep_order(tmp_path: Path) -> None:
@@ -527,6 +558,25 @@ def test_failure_before_writing_removes_the_summary_and_keeps_the_log(
     assert run(tmp_path, [members])[0] == 1
     assert not (root / "t_clans_summary.json").exists()
     assert f"{type(error).__name__}: {error}" in (root / "t_clans.log").read_text()
+
+
+@pytest.mark.parametrize("target", ["tempfile.mkdtemp", "configure_logger"])
+def test_failure_to_set_up_scratch_removes_the_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, target: str
+) -> None:
+    members = write_members(tmp_path / "m.tsv", [("A", "P/1-10"), ("B", "P/1-10")])
+    _, root = run(tmp_path, [members])
+    parent = tmp_path / "scratch"
+    parent.mkdir()
+
+    def full(*_: object, **__: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(f"mgnifam.compute_clans.{target}", full)
+    assert run(tmp_path, [members], "--tmp_dir", str(parent))[0] == 1
+    assert not (root / "t_clans_summary.json").exists()
+    assert not list(parent.iterdir())
+    assert "No space left on device" in capsys.readouterr().err
 
 
 def test_blank_lines_are_skipped(tmp_path: Path) -> None:

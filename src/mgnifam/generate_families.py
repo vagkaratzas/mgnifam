@@ -3,8 +3,8 @@
 
 Each cluster becomes a candidate family: build an HMM from its seed alignment, search
 the whole database for new members, re-align, repeat. A family converges when a round
-recruits nothing new, or is forced out after three rounds; either way it exits through
-a final hand-architecture build. Clusters that fail a length, membership or
+recruits nothing new, or is forced out after three rounds; either way the model of its
+last search is the one published. Clusters that fail a length, membership or
 sequence-count check are discarded.
 
 Four invariants shape the design, and breaking any of them reintroduces a bug:
@@ -28,13 +28,14 @@ Four invariants shape the design, and breaking any of them reintroduces a bug:
    `hmmbuild`, so on either exit -- convergence or `MAX_ROUNDS` -- it does not run.
    See `Family.advance`.
 
-Family ids are the 1-based rank among *successful* families in cluster-file order, so
-nothing may be written until a family's fate is known. See `emit_family`.
+Family ids are `<chunk>_<n>`, with `n` the 1-based rank among *successful* families in
+cluster-file order, so nothing may be written until a family's fate is known. See `emit_family`.
 """
 
 import argparse
 import contextlib
 import csv
+import ctypes
 import gzip
 import io
 import itertools
@@ -65,12 +66,25 @@ from mgnifam import __version__
 
 ALPHABET = pyhmmer.easel.Alphabet.amino()
 MAX_ROUNDS = 3
+# A longer envelope is usually a repeat region that HMMER did not split.
+MAX_REPRESENTATIVE_MODEL_LENGTHS = 1.5
 INTERNAL_ERROR_PREFIX = "internal error during "
 EXIT_CRASHED_FAMILIES = 3
 CHUNK_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
 # Per-family artifacts: one file per family, so they get a directory each. Everything
 # else is a single file per chunk and lives flat in the output root as `<chunk>_*`.
-FAMILY_DIRECTORIES = ("seed_msa", "full_msa", "hmm", "rf")
+ARTIFACT_SUFFIXES = {"seed_msa": ".sto.gz", "full_msa": ".sto.gz", "hmm": ".hmm.gz", "rf": ".txt"}
+FAMILY_DIRECTORIES = tuple(ARTIFACT_SUFFIXES)
+CHUNK_SUFFIXES = (
+    "_families.tsv",
+    "_metadata.csv",
+    "_discarded.csv",
+    "_successful.txt",
+    "_converged.txt",
+    "_reps.fasta.gz",
+    "_mgnifam_stats.json",
+    ".log",
+)
 # External slice names use dashes. Internal alignment names escape literal slashes
 # before adding an envelope suffix; see `encode_record_name`.
 SLICE_SUFFIX = re.compile(r"(.+)/(\d+)-(\d+)")
@@ -96,7 +110,7 @@ STATS_PARAMETERS = (
     "discard_min_starting_membership",
     "max_seq_identity",
     "max_seed_seqs",
-    "max_gap_occupancy",
+    "min_column_occupancy",
     "recruit_evalue_cutoff",
     "recruit_hit_length_percentage",
 )
@@ -128,7 +142,7 @@ class Sequence(NamedTuple):
     seq: str
 
 
-Record = tuple[str, int, int, int]
+Record = tuple[str, int, int, int, float]
 
 
 class SizedIterator:
@@ -277,7 +291,8 @@ class IndexedSequences:
         alphabet has no case.
 
         The memo holds plain strings, never pyhmmer objects. A name is verified against
-        the index on its first read; a missing name is not memoised.
+        the index, and by `check_record_name`, on its first read; a missing name is not
+        memoised.
         """
         sequence = self.cache.get(name)
         if sequence is None:  # a memoised empty record is "", which is not None
@@ -287,6 +302,7 @@ class IndexedSequences:
                 if missing_ok:
                     return None
                 raise
+            check_record_name(name, len(fetched.sequence))
             sequence = self.cache[name] = fetched.sequence.upper()
         return Sequence(name, sequence)
 
@@ -295,12 +311,35 @@ class IndexedSequences:
         self.cache.clear()
 
 
+def missing_members(members: Iterable[str], indexed_sequences: IndexedSequences) -> list[str]:
+    """Return the cluster members that are not in the FASTA."""
+    return [name for name in members if indexed_sequences.get(name, missing_ok=True) is None]
+
+
+@contextlib.contextmanager
+def zeroed_new_memory() -> Generator[None]:
+    """Fill newly allocated memory with zeros, as pyfamsa reads some of it before setting it.
+
+    shortcut: glibc only, a no-op elsewhere; remove once pyfamsa bundles a fixed FAMSA.
+    """
+    mallopt = getattr(ctypes.CDLL(None), "mallopt", None)
+    if mallopt is None:
+        yield
+        return
+    mallopt(-6, 255)  # M_PERTURB; glibc writes the complement of the value, so zeros
+    try:
+        yield
+    finally:
+        mallopt(-6, 0)
+
+
 def run_initial_msa(
     members: Iterable[str], indexed_sequences: IndexedSequences, cpus: int
 ) -> pyhmmer.easel.DigitalMSA | None:
     """Align a cluster's members into its first seed MSA, or None if none were found.
 
-    Members absent from the FASTA are skipped rather than raising, matching legacy.
+    Members absent from the FASTA are skipped rather than raising, matching legacy; `main`
+    warns about them.
     Everywhere else a missing name is an error, because it can only come from a hit
     the database itself produced.
     """
@@ -310,33 +349,35 @@ def run_initial_msa(
         if sequence is not None:
             sequences.append(
                 pyfamsa.Sequence(
-                    id=encode_record_name(member).encode(), sequence=sequence.seq.encode()
+                    id=encode_record_name(member).encode(),
+                    # pyfamsa rejects U, O and J. Later rounds realign the original residues.
+                    sequence=re.sub("[UOJ]", "X", sequence.seq).encode(),
                 )
             )
     if not sequences:
         return None
     # FAMSA's output is independent of the thread count, so honouring `cpus` costs
     # nothing in reproducibility. Legacy used every core regardless of the allocation.
-    alignment = pyfamsa.Aligner(threads=cpus).align(sequences)
+    # Zeroed only here: for the whole process it would fill every large buffer.
+    with zeroed_new_memory():
+        alignment = pyfamsa.Aligner(threads=cpus).align(sequences)
     return pyfamsa_to_pyhmmer(alignment)
 
 
-def run_hmmbuild(
-    seed_msa: pyhmmer.easel.DigitalMSA, name: str, *, hand: bool = False
-) -> pyhmmer.plan7.HMM:
+def run_hmmbuild(seed_msa: pyhmmer.easel.DigitalMSA, name: str) -> pyhmmer.plan7.HMM:
     """Build an HMM from a seed alignment, naming it `name`.
 
-    `hand=True` takes the match-state architecture from the alignment's RF line instead
-    of inferring it, and is used only for the final model of a successful family.
+    The build also writes the model's match columns into the RF line of `seed_msa`.
 
-    `Builder` requires a named MSA. The name does not affect the model, so intermediate
-    rounds may pass a placeholder; only the name of the final model is written out.
+    `Builder` requires a named MSA. The name does not affect the model, so callers pass a
+    placeholder; `emit_family` sets the published name.
     """
     seed_msa.name = name
-    architecture = "hand" if hand else "fast"
-    builder = pyhmmer.plan7.Builder(ALPHABET, architecture=architecture, seed=42)
+    builder = pyhmmer.plan7.Builder(ALPHABET, architecture="fast", seed=42)
     background = pyhmmer.plan7.Background(ALPHABET)
     hmm, _, _ = builder.build_msa(seed_msa, background)
+    # The builder copies the seed's incoming RF line, which marks the previous round's columns.
+    hmm.reference = "x" * hmm.M
     return hmm
 
 
@@ -411,7 +452,7 @@ def search(
 
 
 def extract_records(top_hits: Any) -> list[Record]:
-    """Flatten a TopHits into (name, target_length, env_from, env_to) tuples.
+    """Flatten a TopHits into (name, target_length, env_from, env_to, i_evalue) tuples.
 
     Only hits and domains that cleared the pipeline's reporting thresholds are
     returned. Hits retain HMMER's ranking order, while each hit's domains are
@@ -430,7 +471,7 @@ def extract_records(top_hits: Any) -> list[Record]:
     across a batch would pin every result graph in memory.
     """
     return [
-        (hit.name, hit.length, domain.env_from, domain.env_to)
+        (hit.name, hit.length, domain.env_from, domain.env_to, domain.i_evalue)
         for hit in top_hits.reported
         for domain in sorted(hit.domains.reported, key=lambda domain: domain.score, reverse=True)
     ]
@@ -457,27 +498,48 @@ def filter_hits(
     qlen: int,
     exit_flag: bool,
     recruit_hit_length_percentage: float,
+    recruit_evalue_cutoff: float,
     indexed_sequences: IndexedSequences,
 ) -> list[Sequence]:
-    """Resolve hit records to sequences, keeping those whose envelope is long enough.
+    """Resolve hit records to sequences, keeping long envelopes or, at the end, significant domains.
 
     All returned names are encoded for internal alignment use. Partial targets are
     clipped and gain `/<env_from>_<env_to>` after that encoding, so masking `X` cannot
     collide with a literal database record named `X/<env_from>_<env_to>`.
 
-    `exit_flag` waives the length requirement. The exit branch calls this a second time
-    over the same records, which is why the records are cached rather than re-searched.
+    `exit_flag` replaces the length requirement by one on the domain's own i-Evalue: the
+    search applies `recruit_evalue_cutoff` to whole sequences only, so a good sequence also
+    reports its weak domains. The exit branch calls this a second time over the same
+    records, which is why the records are cached rather than re-searched.
     """
     filtered_sequences = []
-    for name, target_length, env_from, env_to in records:
+    for name, target_length, env_from, env_to, i_evalue in records:
         envelope_length = env_to - env_from + 1
-        if exit_flag or envelope_length >= recruit_hit_length_percentage * qlen:
+        if exit_flag:
+            keep = i_evalue <= recruit_evalue_cutoff
+        else:
+            keep = envelope_length >= recruit_hit_length_percentage * qlen
+        if keep:
             sequence = cast(Sequence, indexed_sequences.get(name))
             sequence = Sequence(encode_record_name(name), sequence.seq)
             if envelope_length < target_length:
                 sequence = mask_sequence(sequence, env_from, env_to)
             filtered_sequences.append(sequence)
     return filtered_sequences
+
+
+def lead_with_representative(
+    sequences: list[Sequence], qlen: int, min_model_lengths: float
+) -> list[Sequence]:
+    """Move the best-ranked sequence whose length fits the model to row 0.
+
+    A sequence score sums over domains, so a repeat protein can rank first with only
+    fragments of the model, or with one envelope many times its length. The order stays as
+    it is when no sequence fits.
+    """
+    low, high = min_model_lengths * qlen, MAX_REPRESENTATIVE_MODEL_LENGTHS * qlen
+    lead = next((i for i, s in enumerate(sequences) if low <= len(s.seq) <= high), 0)
+    return [*sequences[lead : lead + 1], *sequences[:lead], *sequences[lead + 1 :]]
 
 
 def run_hmmalign(
@@ -496,9 +558,8 @@ def run_hmmalign(
 def msa_stats(msa: pyhmmer.easel.TextMSA) -> tuple[int, int]:
     """Return (sequence count, ungapped length of the first row).
 
-    Row 0 is the family representative: hits retain HMMER's ranking order and their
-    domains are ordered by score, so the best-scoring domain of the top hit leads the
-    alignment.
+    Hits retain HMMER's ranking order and their domains are ordered by score. In the full
+    alignment, row 0 is the family representative (see `lead_with_representative`).
     """
     number_of_sequences = len(msa.names)
     non_gap_representative_length = (
@@ -549,7 +610,7 @@ def run_pytrimal_reps(
 
 
 def calculate_trim_positions(
-    sequence_matrix: np.ndarray, occupancy_threshold: float
+    rows: SequenceCollection[str], occupancy_threshold: float
 ) -> tuple[int, int] | None:
     """Return the first and last column indices whose non-gap occupancy exceeds the threshold.
 
@@ -557,8 +618,10 @@ def calculate_trim_positions(
     distinguish from a span: an `np.argmax` over an all-False array silently yields 0, and
     the legacy script reported the full alignment in that case.
     """
-    numeric_matrix = np.where(sequence_matrix == "-", 0, 1)
-    column_percentages = np.sum(numeric_matrix, axis=0) / numeric_matrix.shape[0]
+    residues = np.zeros(len(rows[0]), dtype=np.int64)
+    for row in rows:  # one row at a time: a matrix of the first seed can take gigabytes
+        residues += np.frombuffer(row.encode(), dtype=np.uint8) != ord("-")
+    column_percentages = residues / len(rows)
     passing_columns = np.flatnonzero(column_percentages > occupancy_threshold)
     if passing_columns.size == 0:
         return None
@@ -568,15 +631,15 @@ def calculate_trim_positions(
 def clip_ends(msa: pyhmmer.easel.TextMSA, occupancy_threshold: float) -> pyhmmer.easel.TextMSA:
     """Trim the low-occupancy columns from both ends of an alignment.
 
-    Every column that clears the threshold is kept, including the outermost ones. When no
-    column clears it the alignment is returned unchanged, because there is no meaningful
-    span to keep and an empty alignment would crash the next `hmmbuild`.
+    A column clears the threshold when its share of residues is above it: a column exactly
+    at the limit does not. Every column that clears it is kept, including the outermost
+    ones. When no column clears it the alignment is returned unchanged, because there is no
+    meaningful span to keep and an empty alignment would crash the next `hmmbuild`.
 
     Distinct from `clip_env_ends`, which reads the RF line rather than gap counts, and
     runs earlier in the round.
     """
-    sequence_matrix = np.array([list(row) for row in msa.alignment])
-    positions = calculate_trim_positions(sequence_matrix, occupancy_threshold)
+    positions = calculate_trim_positions(msa.alignment, occupancy_threshold)
     if positions is None:
         return msa
     start_position, end_position = positions
@@ -613,40 +676,41 @@ def check_seed_membership(
     return len(original_records & filtered_records) / len(original_records)
 
 
-def split_slice_name(record_name: str, record_length: int) -> tuple[str, int] | None:
-    """Split a slice name into its parent protein and 1-based start.
+def check_record_name(name: str, length: int) -> None:
+    """Refuse a database name that the output files would give another meaning.
 
-    Two spellings are accepted: `<protein>_<start>_<end>`, the original database form, and
-    `<base>/<start>-<end>`, the form this module emits. Supporting the second is what lets
-    a representatives FASTA from one release serve as the database for the next without
-    every one of its names being read as a whole protein at invented coordinates. `<base>`
-    keeps its slashes, so `3387826881/v1/356-472` is residue 356 of `3387826881/v1`.
+    In Stockholm files `#` starts a comment and `//` ends the alignment. A name that ends
+    like a region is read as one by `compute_clans`, so it has to be one.
+    """
+    if name.startswith(("#", "//")):
+        raise ValueError(
+            f"sequence name {name!r} starts with '#' or '//', which Stockholm files reserve"
+        )
+    if SLICE_SUFFIX.fullmatch(name) and split_slice_name(name, length) is None:
+        raise ValueError(
+            f"sequence name {name!r} ends like a region, but is not one: a region starts at 1 "
+            f"or later and spans the whole record, here {length} residues"
+        )
+
+
+def split_slice_name(record_name: str, record_length: int) -> tuple[str, int] | None:
+    """Split a `<base>/<start>-<end>` name into its parent protein and 1-based start.
+
+    This is the form this module emits. `<base>` keeps its slashes, so
+    `3387826881/v1/356-472` is residue 356 of `3387826881/v1`.
 
     Returns None when `record_name` is not a slice, so the caller reads it as the name of
-    a whole protein.
+    a whole protein. That includes a suffix that starts below 1 or does not span exactly as
+    many residues as the record holds; `check_record_name` refuses such a database record.
 
-    The trailing two fields are slice bounds only if they are integers *and* they span
-    exactly as many residues as the record holds. That span test is what makes an
-    arbitrary protein name safe: without it a protein legitimately called `scaffold_12_34`
-    is read as a slice of `scaffold` and reported at invented parent coordinates. It costs
-    one `len()` on a string the caller has already fetched, and it holds for every slice in
-    the database -- a record named `<protein>_<start>_<end>` is that slice by construction.
-
-    Partitioning from the right rather than requiring `split("_")` to yield exactly three
-    fields: a protein whose own name contains underscores is still a slice
-    (`contig_1_gene_2_88_140`), and the three-field test truncated such a name to its first
-    field. A name whose trailing fields are not numeric (`contig_1_gene_x`) reached
-    `int()` and raised, which `family_guard` then recorded as an internal-error discard.
+    `<protein>_<start>_<end>` is never a slice: `BU_61_180` is also an ordinary protein ID,
+    and its length can match by chance, so nothing in the input tells the two apart.
     """
     slice_match = SLICE_SUFFIX.fullmatch(record_name)
-    if slice_match:
-        protein, start, end = slice_match.group(1), slice_match.group(2), slice_match.group(3)
-    else:
-        protein, _, end = record_name.rpartition("_")
-        protein, _, start = protein.rpartition("_")
-    if not protein or not start.isdigit() or not end.isdigit():
+    if not slice_match:
         return None
-    if int(end) - int(start) + 1 != record_length:
+    protein, start, end = slice_match.groups()
+    if int(start) < 1 or int(end) - int(start) + 1 != record_length:
         return None
     return protein, int(start)
 
@@ -658,12 +722,11 @@ def parse_protein_name(
 ) -> str:
     """Rename one encoded alignment row to external parent-protein coordinates.
 
-    Database records are themselves slices of a protein, named `<protein>_<start>_<end>`
-    or `<base>/<start>-<end>` with 1-based inclusive bounds -- see `split_slice_name`.
-    `mask_sequence` clips a record further to a hit
-    envelope and appends `/<env_from>_<env_to>`, relative to the record. Column trimming
-    (`clip_env_ends`, `clip_ends`, `run_pytrimal_reps`) then drops residues from either
-    end of the row, by a different amount per row, so the row's offset within its record
+    A database record may itself be a slice of a protein, named `<base>/<start>-<end>` with
+    1-based inclusive bounds -- see `split_slice_name`. `mask_sequence` clips a record
+    further to a hit envelope and appends `/<env_from>_<env_to>`, relative to the record.
+    Column trimming (`clip_env_ends`, `clip_ends`, `run_pytrimal_reps`) then drops residues
+    from either end of the row, by a different amount per row, so the row's offset within its record
     can only be recovered by locating its residues.
 
     The envelope bounds the search. Locating the residues in the whole record -- what the
@@ -768,7 +831,9 @@ class Family:
         self.records = []
         self.total_checked_sequences = set()
 
-    def initialise(self, indexed_sequences: IndexedSequences, cpus: int) -> None:
+    def initialise(
+        self, indexed_sequences: IndexedSequences, cpus: int, occupancy_threshold: float
+    ) -> None:
         """Build the first seed MSA from the cluster's own members.
 
         Discards on fewer than two sequences, which `hmmbuild` cannot model and which
@@ -780,6 +845,10 @@ class Family:
         sequence_count = len(self.seed_msa.names) if self.seed_msa is not None else 0
         if sequence_count < 2:
             self.discard("too few sequences before initial hmmbuild", sequence_count)
+            return
+        # As in later rounds: otherwise a few long members' tails end up in the first model.
+        clipped = clip_ends(self.seed_msa.textize(), occupancy_threshold)
+        self.seed_msa = clipped.digitize(ALPHABET)
 
     def advance(
         self, options: argparse.Namespace, indexed_sequences: IndexedSequences, round_number: int
@@ -794,8 +863,8 @@ class Family:
         The seed MSA the family carries out of this method is always the one that built
         the model `finish` and `emit_family` will use. Two branches keep that true:
 
-        * On convergence the seed MSA is left untouched, so the hand build sees the
-          alignment that produced the converged model.
+        * On convergence the seed MSA is left untouched, so it stays the alignment that
+          produced the converged model.
         * On `MAX_ROUNDS` the whole re-align/trim tail is skipped. Its only consumer is
           the next round's `hmmbuild`, and there is no next round. Running it anyway --
           as the legacy script did -- left the family carrying a seed one generation
@@ -807,6 +876,7 @@ class Family:
             self.qlen,
             False,
             options.recruit_hit_length_percentage,
+            options.recruit_evalue_cutoff,
             indexed_sequences,
         )
         if not filtered_sequences:
@@ -845,11 +915,11 @@ class Family:
         if sequence_count <= 2:
             self.discard("too few sequences after redundancy filtering", sequence_count)
             return
-        trimmed = clip_ends(trimmed, options.max_gap_occupancy)
+        trimmed = clip_ends(trimmed, options.min_column_occupancy)
         self.seed_msa = trimmed.digitize(ALPHABET)
 
     def finish(self, options: argparse.Namespace, indexed_sequences: IndexedSequences) -> None:
-        """Run the exit branch: relax the envelope filter, then build the full MSA.
+        """Run the exit branch: keep every significant domain, then build the full MSA.
 
         No new search is performed. The exit branch's model is always the one the last
         round already searched with -- on convergence because that is the round that
@@ -865,6 +935,7 @@ class Family:
             self.qlen,
             True,
             options.recruit_hit_length_percentage,
+            options.recruit_evalue_cutoff,
             indexed_sequences,
         )
         if not filtered_sequences:
@@ -877,6 +948,9 @@ class Family:
             self.discard("few seed sequences remained", membership)
             return
 
+        filtered_sequences = lead_with_representative(
+            filtered_sequences, self.qlen, options.recruit_hit_length_percentage
+        )
         self.full_msa = run_hmmalign(
             cast(pyhmmer.plan7.HMM, self.hmm), filtered_sequences, options.cpus
         )
@@ -979,8 +1053,6 @@ def emit_family(
     writers: Writers,
     *,
     family_name: str | None = None,
-    family_id: str | int | None = None,
-    final_hmm: pyhmmer.plan7.HMM | None = None,
     delta_row: str | None = None,
 ) -> int:
     """Write a finished family's artifacts and return the new successful-family count.
@@ -988,17 +1060,15 @@ def emit_family(
     Must be called once per family, in cluster-file order: `provisional_id` is derived
     from how many families succeeded before this one.
 
-    The four keyword arguments exist for `update_families`, which refreshes families that
-    already have names and models. Each defaults to exactly what this function did before
+    The model written is `family.hmm`, the one that found the members. A second build
+    from the same seed could differ from it, even with the same match columns.
+
+    The two keyword arguments exist for `update_families`, which refreshes families that
+    already have names. Each defaults to exactly what this function did before
     they existed, so `generate_families` is unaffected:
 
-    * `family_name` / `family_id` override the rank-derived identity. An updated family
-      keeps the name its model already carries, so its id is a string like `1_7` rather
-      than an integer -- which is why the success return below is `success_count + 1` and
-      not the id.
-    * `final_hmm` supplies the model instead of building one from the seed by hand. A
-      recruit-only update did not change the model, and re-deriving it would be a
-      different one.
+    * `family_name` overrides the rank-derived `<chunk>_<n>`. An updated family keeps the
+      name its model already carries.
     * `delta_row` is a preformatted line for `writers.family_delta`, committed on both
       exit paths beside the other shared appends.
 
@@ -1033,8 +1103,6 @@ def emit_family(
     provisional_id = success_count + 1
     if family_name is None:
         family_name = f"{chunk}_{provisional_id}"
-    if family_id is None:
-        family_id = provisional_id
 
     if family.state is FamilyState.DISCARDED:
         # Under the same `ChunkCorrupted` boundary as the success path below. This append
@@ -1058,11 +1126,7 @@ def emit_family(
 
     seed_msa = family.seed_msa
     full_msa = cast(pyhmmer.easel.TextMSA, family.full_msa)
-    # No size guard: round 1 can never converge, so every seed reaching here came from a
-    # `run_pytrimal_reps` that passed `advance`'s `<= 2` check and `hmmbuild` cannot hit
-    # eslEMEM. A guard would have to record a discard, and discards are results.
-    if final_hmm is None:
-        final_hmm = run_hmmbuild(cast(pyhmmer.easel.DigitalMSA, seed_msa), family_name, hand=True)
+    final_hmm = cast(pyhmmer.plan7.HMM, family.hmm)
     final_hmm.name = family_name
     # Builder stamps DATE from the wall clock and COM from sys.argv. Both are serialised
     # into the HMM, and DATE is formatted through the locale. Dropping them is what makes
@@ -1124,16 +1188,16 @@ def emit_family(
 
     try:
         if family.ever_converged:
-            writers.converged_families.write(f"{family_id}\n")
+            writers.converged_families.write(f"{family_name}\n")
         writers.successful_clusters.write(f"{family.representative}\n")
         # `names` are `str`: this MSA was built by `renumber_msa` out of `TextSequence`s. Only
         # pytrimal hands back `bytes`, and that is decoded in `pytrimal_to_pyhmmer`.
         for row_number, (sequence_name, row) in enumerate(
             zip(renumbered_full.names, renumbered_full.alignment, strict=True)
         ):
-            writers.refined_families.write(f"{family_id}\t{sequence_name}\n")
+            writers.refined_families.write(f"{family_name}\t{sequence_name}\n")
             if row_number == 0:
-                # Row 0 is the representative: the top hit's highest-scoring domain leads.
+                # Row 0 is the representative: `finish` put it there.
                 residues = re.sub(r"[.\-~]", "", row).upper()
                 # Literal slashes belong to the protein. Only a suffix spanning this
                 # emitted row is a coordinate range; use the same rule as FASTA input.
@@ -1150,13 +1214,10 @@ def emit_family(
                 quoted_protein = protein.replace('"', '""')
                 converged = "" if family.ever_converged is None else family.ever_converged
                 writers.family_metadata.write(
-                    f"{family_id},{converged},{seed_msa_size},{family.full_msa_num_seqs},"
+                    f"{family_name},{converged},{seed_msa_size},{family.full_msa_num_seqs},"
                     f'"{quoted_protein}",{region},{len(residues)},{final_hmm.M},'
                     f"{residues},{final_hmm.consensus}\n"
                 )
-                # `family_name`, not a second `f"{chunk}_{id}"`: with a preserved name and
-                # an unrelated `--chunk_id` that reconstruction produced `9_1_7`, breaking
-                # identity in the one file that maps a representative back to its family.
                 writers.family_representatives.write(
                     f">{sequence_name}\t{family_name}\n{residues}\n"
                 )
@@ -1165,8 +1226,6 @@ def emit_family(
         raise ChunkCorrupted(
             f"shared output commit failed for family {family.representative}"
         ) from error
-    # Not `family_id`: that may be a preserved name like "1_7", and this return is the
-    # caller's running count of successes, not an identifier.
     return success_count + 1
 
 
@@ -1181,7 +1240,8 @@ def load_clusters(path: str | os.PathLike[str]) -> dict[str, list[str]]:
                 )
             representative, member = fields
             clusters.setdefault(representative, []).append(member)
-    return clusters
+    # A repeated row would give the first alignment the same name twice.
+    return {name: list(dict.fromkeys(members)) for name, members in clusters.items()}
 
 
 def parse_args(args: SequenceCollection[str] | None = None) -> argparse.Namespace:
@@ -1202,7 +1262,7 @@ def parse_args(args: SequenceCollection[str] | None = None) -> argparse.Namespac
     parser.add_argument("--discard_min_starting_membership", type=float, default=0.9)
     parser.add_argument("--max_seq_identity", type=float, default=0.8)
     parser.add_argument("--max_seed_seqs", type=int, default=2000)
-    parser.add_argument("--max_gap_occupancy", type=float, default=0.5)
+    parser.add_argument("--min_column_occupancy", type=float, default=0.5)
     parser.add_argument("--recruit_evalue_cutoff", type=float, default=0.001)
     parser.add_argument("--recruit_hit_length_percentage", type=float, default=0.9)
     parser.add_argument("--fasta_index")
@@ -1240,7 +1300,7 @@ def validate_inputs(options: argparse.Namespace) -> dict[str, list[str]]:
     for name in (
         "discard_min_starting_membership",
         "max_seq_identity",
-        "max_gap_occupancy",
+        "min_column_occupancy",
         "recruit_hit_length_percentage",
     ):
         if not 0 <= getattr(options, name) <= 1:
@@ -1258,6 +1318,32 @@ def validate_inputs(options: argparse.Namespace) -> dict[str, list[str]]:
     return load_clusters(options.clusters_chunk)
 
 
+def chunk_artifacts(root: Path, chunk: str) -> list[Path]:
+    """Return the per-family files under `root` that belong to exactly this chunk."""
+    # Number and ending are both exact: a looser pattern for chunk "a" would also match
+    # "a_b_1.hmm.gz" of chunk "a_b", or "a_1.2_1.hmm.gz" of chunk "a_1.2".
+    return [
+        path
+        for directory, suffix in ARTIFACT_SUFFIXES.items()
+        for path in (root / directory).glob(f"*{suffix}")
+        if path.is_file() and re.fullmatch(rf"{re.escape(chunk)}_\d+{re.escape(suffix)}", path.name)
+    ]
+
+
+def validate_output_paths(options: argparse.Namespace) -> None:
+    """Reject destinations that alias an input, before anything is written or deleted."""
+    root = options.output_dir
+    # An artifact that aliases an input exists already, so listing the disk covers them all.
+    destinations = [root / f"{options.chunk_id}{suffix}" for suffix in CHUNK_SUFFIXES]
+    destinations.extend(chunk_artifacts(root, options.chunk_id))
+    inputs = [Path(options.clusters_chunk), Path(options.fasta_file)]
+    if options.fasta_index:
+        inputs.append(Path(options.fasta_index))
+    else:
+        destinations.append(root / f"{Path(options.fasta_file).name}.ssi")
+    reject_input_aliases(destinations, inputs)
+
+
 def prepare_output_directories(root: Path, chunk: str) -> None:
     """Create the output tree and clear this chunk's per-family artifacts.
 
@@ -1270,19 +1356,18 @@ def prepare_output_directories(root: Path, chunk: str) -> None:
     (root / f"{chunk}_mgnifam_stats.json").unlink(missing_ok=True)
     for directory in FAMILY_DIRECTORIES:
         (root / directory).mkdir(parents=True, exist_ok=True)
-    # An exact numeric suffix, not a `<chunk>_*` glob: chunk "foo" would otherwise
-    # delete "foo_bar_1", which belongs to chunk "foo_bar".
-    artifact_pattern = re.compile(rf"{re.escape(chunk)}_\d+\..*")
-    for directory in FAMILY_DIRECTORIES:
-        for path in (root / directory).iterdir():
-            if path.is_file() and artifact_pattern.fullmatch(path.name):
-                path.unlink()
+    for path in chunk_artifacts(root, chunk):
+        path.unlink()
 
 
-def guard_stats_path(path: Path, inputs: Iterable[str | os.PathLike[str] | None]) -> None:
-    """Refuse a stats destination that is one of the inputs: `os.replace` would overwrite it."""
-    for source in filter(None, inputs):
-        if path.resolve() == Path(source).resolve() or (path.exists() and path.samefile(source)):
+def reject_input_aliases(destinations: Iterable[Path], inputs: SequenceCollection[Path]) -> None:
+    """Raise if a destination is one of the inputs, also through a symlink or hard link."""
+    resolved_inputs = {p.resolve() for p in inputs}
+    input_inodes = {(p.stat().st_dev, p.stat().st_ino) for p in inputs}
+    for path in destinations:
+        if path.resolve() in resolved_inputs or (
+            path.exists() and (path.stat().st_dev, path.stat().st_ino) in input_inodes
+        ):
             raise ValueError(f"output path {path} overlaps an input file")
 
 
@@ -1319,11 +1404,18 @@ def stats_header(
     }
 
 
-def generate_stats(root: Path, options: argparse.Namespace, crashed: int) -> dict[str, object]:
+def generate_stats(
+    root: Path,
+    options: argparse.Namespace,
+    crashed: int,
+    missing_count: int,
+    families_with_missing: int,
+) -> dict[str, object]:
     """Summarise a completed chunk by reading its own aggregates back.
 
     Read back rather than counted in the loop, so the summary cannot disagree with the
-    CSVs, and so nothing new crosses the containment boundaries in `emit_family`.
+    CSVs, and so nothing new crosses the containment boundaries in `emit_family`. The
+    missing members are the exception: no CSV records them.
     """
     chunk = options.chunk_id
     with (root / f"{chunk}_metadata.csv").open(newline="", encoding="utf-8") as handle:
@@ -1338,6 +1430,8 @@ def generate_stats(root: Path, options: argparse.Namespace, crashed: int) -> dic
         "discarded": discarded,
         "converged": sum(converged),
         "crashed": crashed,
+        "missing_members": missing_count,
+        "with_missing_members": families_with_missing,
     }
     payload["discard_reasons"] = dict(sorted(reasons.items()))
     payload["histograms"] = metadata_histograms(root / f"{chunk}_metadata.csv")
@@ -1431,7 +1525,7 @@ def main(args: SequenceCollection[str] | None = None) -> None:
 
     root = options.output_dir
     stats_path = root / f"{options.chunk_id}_mgnifam_stats.json"
-    guard_stats_path(stats_path, (options.clusters_chunk, options.fasta_file, options.fasta_index))
+    validate_output_paths(options)
     prepare_output_directories(root, options.chunk_id)
     index_path = resolve_index(options, root)
     logger = configure_logger(root / f"{options.chunk_id}.log")
@@ -1489,6 +1583,8 @@ def main(args: SequenceCollection[str] | None = None) -> None:
             success_count = 0
             processed = 0
             crashed = 0
+            missing_count = 0
+            families_with_missing = 0
             for batch_number, batch in enumerate(
                 # strict=False: the last wave is short whenever the cluster count is not a
                 # multiple of the batch size, which is the normal case, not an error.
@@ -1498,7 +1594,21 @@ def main(args: SequenceCollection[str] | None = None) -> None:
                 active = [Family(representative, members) for representative, members in batch]
                 for family in active:
                     with family_guard(family, logger, "initialisation"):
-                        family.initialise(indexed_sequences, options.cpus)
+                        missing = missing_members(family.members, indexed_sequences)
+                        if missing:
+                            missing_count += len(missing)
+                            families_with_missing += 1
+                            logger.warning(
+                                "family %s: %d of %d members not in the FASTA (%s%s)",
+                                family.representative,
+                                len(missing),
+                                len(family.members),
+                                ", ".join(missing[:3]),
+                                ", ..." if len(missing) > 3 else "",
+                            )
+                        family.initialise(
+                            indexed_sequences, options.cpus, options.min_column_occupancy
+                        )
 
                 for round_number in range(1, MAX_ROUNDS + 1):
                     running = [family for family in active if family.state is FamilyState.RUNNING]
@@ -1597,7 +1707,10 @@ def main(args: SequenceCollection[str] | None = None) -> None:
             time.monotonic() - started,
         )
         # Last, and only on the completed path: its presence means the output is consumable.
-        write_stats(stats_path, generate_stats(root, options, crashed))
+        write_stats(
+            stats_path,
+            generate_stats(root, options, crashed, missing_count, families_with_missing),
+        )
         if crashed:
             raise SystemExit(EXIT_CRASHED_FAMILIES)
     except ChunkCorrupted:

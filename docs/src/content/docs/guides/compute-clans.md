@@ -26,7 +26,9 @@ files. Every row is one member:
 - A bare name with no trailing range is a whole protein.
 
 `--fasta_file` is needed only when some member is a whole protein, for its length. The
-FASTA may be gzipped, and its records are read only when bare members exist. The metadata
+FASTA may be gzipped. Whenever it is given, all of its names are checked by the rules in
+[Sequence names](/mgnifam/guides/generate-families/#sequence-names), and a refused name stops
+the run (exit `2`). The metadata
 CSV is not enough: it has lengths for whole-protein *representatives* only, and other
 members can be whole proteins too.
 
@@ -96,7 +98,8 @@ The summary is written last and atomically, and only after the run has finished 
 and checking every input. A run rejected for bad input (exit `2`) leaves the output
 directory exactly as it was, including a previous run's summary. A run that fails (exit
 `1`) leaves no summary, not even a previous run's, and keeps its log in the output
-directory. So **a summary file means the edges and clans next to it are complete**. Edges, clans and summary are byte-identical across `--cpus`,
+directory. A run that cannot set up its scratch directory has no log yet: the reason goes to
+stderr, and an earlier run's log stays as it was. So **a summary file means the edges and clans next to it are complete**. Edges, clans and summary are byte-identical across `--cpus`,
 `--worker_memory_mb`, `--tmp_dir`, input order, how the input is split into files,
 compression and `PYTHONHASHSEED`. The log has timestamps and is not.
 
@@ -115,7 +118,7 @@ pairs over its proteins.
   memory-mapped file in scratch, not shared memory, so it works in containers with a small
   `/dev/shm`.
 - **Scratch disk** is 28 bytes per member row, plus the pair array, plus 24 bytes per FASTA
-  record when whole-protein members exist, plus about 10% headroom. That comes to about
+  record when `--fasta_file` is given, plus about 10% headroom. That comes to about
   81 GB for the example input. Point `--tmp_dir` at a disk with that much room. The pair array
   is reserved before the pair phase, so a disk without room for it fails at once (exit
   `1`). The run creates its own directory inside it and removes only that directory,
@@ -130,8 +133,9 @@ and asks for a larger budget.
 
 ## Limitations
 
-- A whole unsliced protein literally named like a region, such as `X/1-5`, is read as
-  positions 1–5 of `X`. The members file holds no length to tell them apart.
+- Without `--fasta_file`, a whole unsliced protein literally named like a region, such as
+  `X/1-5`, is read as positions 1–5 of `X`. The members file holds no length to tell them
+  apart. With `--fasta_file`, such a name is refused.
 - Proteins are grouped by a 128-bit hash of their names. A collision would merge two
   proteins, which is negligible (about 10⁻²² at 10⁸ proteins).
 

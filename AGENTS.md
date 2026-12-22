@@ -39,7 +39,8 @@ exactly one test, and each survives a passing end-to-end run if you break it.
    `test_extracted_records_do_not_retain_pyhmmer_results`.
 
 4. **Reported domains are sorted by score within each hit.** HMMER reports domains in
-   positional order, but row 0 supplies representative metadata and length. The
+   positional order, but `lead_with_representative` takes the first one that fits the model
+   as row 0 of the full MSA, which supplies representative metadata and length. The
    top-ranked hit's highest-scoring domain must lead. Guard:
    `test_extract_records_puts_top_scoring_domain_first`.
 
@@ -47,15 +48,29 @@ exactly one test, and each survives a passing end-to-end run if you break it.
    asserts, and the failure it prevents is a silent wrong-sequence read from a stale
    index. Guard: `test_index_mismatch_guard_and_optimized_python`.
 
+`run_initial_msa()` wraps the pyfamsa call in `zeroed_new_memory()`, because the FAMSA inside
+pyfamsa 0.7.0 reads memory it never set. Keep it around that call only: for the whole process
+it would fill every large buffer. It works with glibc only. Remove it, with its tests and the
+note in `reproducibility.md`, once the lowest allowed pyfamsa contains the fix. Guards:
+`test_repeated_clusters_get_the_same_first_alignment` and
+`test_memory_is_zeroed_only_during_the_pyfamsa_call`.
+
 Also: `Family.advance()` and `Family.finish()` must stay side-effect free. Family ids are
-the rank among *successful* families in cluster-file order, so nothing may be written
-until a family's fate is known. All writing happens in `emit_family()`, called in cluster
+`<chunk>_<n>`, with `n` the rank among *successful* families in cluster-file order, so
+nothing may be written until a family's fate is known. All writing happens in `emit_family()`, called in cluster
 order. A family that converges in round 1 must not record itself ahead of an earlier
 family still running in round 3. Discarded families must never appear in
 `converged_families`. Every family must leave `emit_family()` on exactly one side of the
 generated/discarded split; an internal crash is recorded as a discard so the chunk can
 finish, then also fails the completed run with exit 3. Exit 1 means containment could not
 leave coherent output, so that output must not be consumed.
+
+`validate_output_paths()` rejects any output that is an input, also through a link, before the
+first delete or write. A new per-chunk file needs its ending in `CHUNK_SUFFIXES`, a new
+per-family one in `ARTIFACT_SUFFIXES`. `chunk_artifacts()` matches the exact endings, because a
+chunk id may hold dots and digits. Guards: `test_outputs_cannot_replace_the_clusters_file`,
+`test_empty_chunk_writes_an_all_zero_summary`,
+`test_rerun_keeps_the_files_of_a_chunk_with_a_similar_name`.
 
 `IndexedSequences.get` memoises every record it reads, for one batch. Both `main`s call
 `clear()` right after the batch's emit loop; a missing or moved clear leaves outputs
@@ -69,7 +84,8 @@ first read, so keep misses and mismatches out of the memo. Guard:
 its shape is a contract: bump `STATS_SCHEMA_VERSION` on any breaking change. Four rules:
 
 - **Derived, never counted.** It is built by reading the chunk's closed aggregate CSVs
-  back, after the writer `ExitStack` exits. Do not thread counters through `emit_family`
+  back, after the writer `ExitStack` exits. `crashed` and the two missing-member counts are
+  the exceptions, taken in `main`'s loop. Do not thread counters through `emit_family`
   or `Family`; that would put new state across the containment boundaries above.
   `update_families` reads its delta CSV, and its stats path sits in
   `validate_output_paths` like every other aggregate.
@@ -93,6 +109,17 @@ earlier decisions and must not be used to reverse them.
   The seed remains the one that built the final search model. Legacy ran an unused
   final trim and exported a model built from a seed it had never searched with.
   Guard: `test_final_round_leaves_the_searched_seed_in_place`.
+- `emit_family()` publishes `family.hmm`, the model of the last search. Legacy built it again
+  with `architecture="hand"`, which can give other numbers for the same match columns, so the
+  published model missed some of its own members. `run_hmmbuild()` also resets the model's RF
+  line, which the builder copies from the previous round. Guard:
+  `test_published_model_finds_the_published_members`.
+- The exit branch keeps a domain only if its own i-Evalue is at most
+  `--recruit_evalue_cutoff`. Legacy kept every reported domain, however weak, because the
+  search applies the cutoff to whole sequences. The length rule stays waived there, and the
+  rounds before look at length only, so `update_families --skip_refine` can lose a sequence
+  that it just recruited. Guards: `test_published_model_finds_the_published_members` and
+  `test_delta_reports_every_family_with_a_constant_column_count`.
 - `renumber_msa()` names both output alignments, so seed and full Stockholm files
   contain `#=GF ID <family>`. HMMER posterior annotations are omitted, but the RF line
   remains. Legacy's `renumber_sto_msa` stripped the family ID along with those annotations.
@@ -100,7 +127,10 @@ earlier decisions and must not be used to reverse them.
 
 There are two distinct clipping functions. `clip_env_ends()` reads the `#=GC RF` line and
 trims envelope overhangs from seed alignments. `clip_ends()` reads gap occupancy and runs
-after redundancy trimming. They are not interchangeable.
+after redundancy trimming. They are not interchangeable. `clip_ends()` also runs on the first
+alignment, which legacy left whole: without it a few long members stretch the first model past
+what an ordinary member can cover. Guard:
+`test_long_member_tails_do_not_stretch_the_first_model`.
 
 Legacy `clip_ends()` dropped the last column that passed the
 occupancy threshold, and reported a full span when no column passed. Both were fixed in
@@ -110,10 +140,19 @@ diff against the legacy baseline, expect every model to be one match state wider
 `split_slice_name()` is another deliberate divergence. Legacy recovered a slice's
 parent protein with `split("_")` on exactly three fields, which truncated any protein
 name that itself contains underscores, raised on non-numeric trailing fields, and
-invented coordinates for a name like `scaffold_12_34`. It now splits from the right and
-accepts the trailing two fields as bounds only if they span the record exactly. On a
-database of bare MGnifams integer accessions the two agree on every record — the span
-test holds for every real slice — so this changes no output for the reference data.
+invented coordinates for a name like `scaffold_12_34`. Only `<base>/<start>-<end>` is a slice
+now, and only if it spans the record exactly. Do not bring the underscore form back, not even
+behind the span test: `BU_61_180` is also a normal protein ID and can fit by chance. A
+database of `<protein>_<start>_<end>` slices, such as the test fixtures, therefore gets
+coordinates within the slice. Guard:
+`test_underscore_names_are_never_read_as_slices`.
+
+`check_record_name()` refuses a database name that starts with `#` or `//`, or that ends like
+a region without being one. `IndexedSequences.get` calls it on each first read, so every
+published name has passed it, and `compute_clans` calls it on every record of `--fasta_file`,
+also when no member is a bare name. Guards:
+`test_names_with_another_meaning_in_the_outputs_are_refused`,
+`test_fasta_names_are_checked_without_bare_members`.
 
 Metadata uses that same span check on the emitted representative name. Never split at
 the first slash: `protein/v1,variant` is a whole protein, and sending its suffix into
@@ -143,7 +182,7 @@ CLI rejects one.
 
 ### Trying `update_families` by hand
 
-Two fixtures exist for this and are not used by the automated suite:
+Two fixtures exist for this; the automated suite uses only the first:
 
 - `mgnifams_v2.hmm.lib.gz` — the 14 families `generate_families` builds from
   `mgnifams_v2.tsv`, concatenated into one multi-model library. **Derived**, so regenerate
@@ -280,8 +319,7 @@ small helpers (`write_stats`, `configure_logger`, the name patterns), which it i
   discard on representative length. Reading them back off the `Family` afterwards silently
   yields empty columns.
 - Round 1 cannot converge, which is why refine mode needs no stored seed MSA. If that ever
-  changes, `emit_family`'s hand build has nothing to build from on a converged-at-round-1
-  family.
+  changes, a converged-at-round-1 family would be published without its seed and RF files.
 
 ## Before you change anything in `compute_clans.py`
 
@@ -289,7 +327,10 @@ small helpers (`write_stats`, `configure_logger`, the name patterns), which it i
   per-family residues and proteins) is an integer, added in any order, so outputs do not
   depend on `--cpus`, `--worker_memory_mb`, how units or batches are cut, input order, or
   `PYTHONHASHSEED` (protein keys are blake2b, never `hash()`). Thresholds are `Fraction`s
-  compared as `num * q >= p * den`; never compare a float ratio. Guards:
+  compared as `num * q >= p * den`; never compare a float ratio.
+  The one float sum, a family's weighted degree for choosing the representative, is
+  `math.fsum`, so it does not depend on edge order. Guards:
+  `test_equal_families_tie_whatever_order_their_edges_are_added_in`,
   `test_random_inputs_match_a_position_set_oracle` (brute-force position sets),
   `test_outputs_do_not_depend_on_execution_settings`,
   `test_outputs_do_not_depend_on_the_hash_seed`.
@@ -315,7 +356,9 @@ small helpers (`write_stats`, `configure_logger`, the name patterns), which it i
   Validation errors exit 2 and leave a previous summary in place. Phase C removes the
   summary first and writes it last. The one exception is an exit-1 failure before Phase C:
   it removes a previous summary and copies the log out, so a stale result cannot pass for
-  this run's and the traceback survives scratch cleanup. Guards:
+  this run's and the traceback survives scratch cleanup. A failure to set up scratch removes
+  the summary too, but has no log to copy. Guards:
+  `test_failure_to_set_up_scratch_removes_the_summary`,
   `test_invalid_input_leaves_the_output_tree_alone`, `test_output_aliases_are_rejected`,
   `test_failure_while_writing_leaves_no_summary`,
   `test_failure_before_writing_removes_the_summary_and_keeps_the_log`.

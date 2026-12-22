@@ -24,50 +24,61 @@ uv run mgnifam generate_families \
     --discard_min_starting_membership 0.9 \
     --max_seq_identity 0.8 \
     --max_seed_seqs 2000 \
-    --max_gap_occupancy 0.5 \
+    --min_column_occupancy 0.5 \
     --recruit_evalue_cutoff 0.001 \
     --recruit_hit_length_percentage 0.9
 ```
 
-`--clusters_chunk` is a headerless TSV of `representative<TAB>member`.
+`--clusters_chunk` is a headerless TSV of `representative<TAB>member`. A repeated row counts
+once.
 `--fasta_file` must be an **uncompressed** FASTA — Easel cannot seek within a gzip
 stream — and its sequence names must be unique.
 
 ## Sequence names
 
-A record that is a slice of a larger protein may say so in either of two spellings, and
-both are read identically:
+A record that is a slice of a larger protein says so in its name:
 
 | spelling | example | parent protein | region |
 |---|---|---|---|
-| `<protein>_<start>_<end>` | `3387826881_356_472` | `3387826881` | 356–472 |
 | `<base>/<start>-<end>` | `3387826881/356-472` | `3387826881` | 356–472 |
 
-The second is the form this tool *emits*, so `<chunk>_reps.fasta` from one release can be
-used directly as the database for the next without its coordinates being lost. The base
-keeps any slashes it carries: `3387826881/v1/356-472` is region 356–472 of the protein
-`3387826881/v1`.
+This is also the form this tool *emits*. The base keeps any slashes it carries:
+`3387826881/v1/356-472` is region 356–472 of the protein `3387826881/v1`.
 
-Bounds are read as coordinates only if they span the record exactly. `scaffold_12_34`
-holding 15 residues is a whole protein named `scaffold_12_34`, not residues 12–34 of
-`scaffold`. Anything else is identity and is kept whole — `3387826881/356_472`,
-`3387826881/356`, `3387826881/v1` and `3387826881/356-472-243` are four distinct protein
+`<chunk>_reps.fasta.gz` cannot always be the next run's database as it is. Two families can
+have the same representative, so a name can occur twice, and sequence names must be unique.
+Unzip it and remove the repeated records first; the coordinates are then kept.
+
+Bounds must start at 1 or later and span the record exactly. Every other spelling is
+identity and is kept whole — `3387826881_356_472`, `3387826881/356_472`, `3387826881/356`, `3387826881/v1` and `3387826881/356-472-243` are five distinct protein
 names, none of them carrying a region.
 
-Any other character is allowed in a name, including further slashes. Names are never
+Three kinds of names are refused, because the output files would give them another meaning:
+
+- a name that starts with `#`, a comment in Stockholm files;
+- a name that starts with `//`, the end of a Stockholm alignment;
+- a name that ends in `/<start>-<end>` but is not that region, such as `p12/1-3` for a
+  protein of 120 residues, or `x/0-2`.
+
+A name is checked when its sequence is first used, as a cluster member or as a recruited
+sequence. That family is discarded, the log names the sequence, and the run
+[exits with `3`](/mgnifam/reference/outputs/#exit-status). Rename the sequence in the FASTA
+and in the clusters file, and run again.
+
+Any other name is allowed, including one with further slashes. Names are never
 split on their first slash, so two records sharing a prefix stay distinct.
 `X` and a literal `X/1_10` remain distinct even when the same family recruits residues
 1–10 of `X` alongside the complete `X/1_10` record. Literal percent sequences such as
 `%2F` are preserved too, in both update modes and in all emitted identities.
 
-No name is *reserved*, but the slice spelling is not inert either. Whether a record is
+The slice spelling is not inert. Whether a record is
 independent of `3387826881` depends on which spelling it uses and on its own length:
 
 | record, alongside `3387826881` | length | read as |
 |---|---|---|
 | `3387826881/356_472` | any | an unrelated protein — underscore is not the slice separator |
 | `3387826881/356-472` | 117 | region 356–472 **of** `3387826881`, by its own declaration |
-| `3387826881/356-472` | anything else | an unrelated protein — the bounds do not span it |
+| `3387826881/356-472` | anything else | refused — the bounds do not span it |
 
 The middle row is the round-trip working as intended: a record that says it is a region
 of `3387826881` is reported at those parent coordinates, exactly as the corresponding
@@ -90,9 +101,9 @@ of an error.
 | `--discard_min_starting_membership` | `0.9` | Discard a family if fewer than this fraction of the original cluster members are still recruited by the final model. |
 | `--max_seq_identity` | `0.8` | Redundancy cutoff when trimming a full MSA down to the next seed. |
 | `--max_seed_seqs` | `2000` | Cap on sequences kept in a seed MSA. |
-| `--max_gap_occupancy` | `0.5` | Trim columns off both **ends** of the seed MSA until one clears this occupancy. Interior columns are kept. |
-| `--recruit_evalue_cutoff` | `0.001` | `hmmsearch` E-value threshold for recruiting new members. |
-| `--recruit_hit_length_percentage` | `0.9` | Minimum hit length as a fraction of the model length. |
+| `--min_column_occupancy` | `0.5` | Trim columns off both **ends** of the seed MSA until one has a residue in more than this share of the rows, in every round, the first alignment included. A column exactly at the limit is trimmed. When no column passes, the alignment is left whole. Interior columns are kept. |
+| `--recruit_evalue_cutoff` | `0.001` | `hmmsearch` E-value threshold for recruiting new members. It applies to the whole sequence in every round, and to each single domain (i-Evalue) in the final membership. |
+| `--recruit_hit_length_percentage` | `0.9` | Minimum hit length as a fraction of the model length, in every round. The final membership has no length limit, but the representative is chosen among the members that reach this length, when there are any. |
 | `--fasta_index` | `<output_dir>/<fasta basename>.ssi` | Path to an Easel SSI index. Used exactly as given and never rebuilt; only the default path is built automatically. |
 | `--output_dir` | `output` | Root directory for every generated file and folder. |
 | `--batch_size` | `2 * cpus` | How many families are searched per `hmmsearch` wave. Keep it `>= cpus`. Memory grows with it: every sequence a batch recruits stays in RAM until the batch is written. |

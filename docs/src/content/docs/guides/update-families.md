@@ -3,6 +3,7 @@ title: Updating families
 description: Refresh existing HMM families against a new sequence database.
 ---
 
+`mgnifam update_families` refreshes existing family models against a newer sequence
 database. It is the answer to "a new release came out" — you do not re-derive the
 families from their original clusters, you search the models you already have.
 
@@ -20,7 +21,7 @@ Every threshold flag from `generate_families` carries over with the same name an
 
 | flag | meaning |
 |---|---|
-| `--skip_refine` | Recruit once and align. The model, seed MSA and RF line are unchanged, so only `hmm/` and `full_msa/` are written and `--max_seq_identity`, `--max_seed_seqs` and `--max_gap_occupancy` are inert. Without it, the full three-round refine loop runs and writes the complete artifact set. |
+| `--skip_refine` | Recruit once and align. The model, seed MSA and RF line are unchanged, so only `hmm/` and `full_msa/` are written and `--max_seq_identity`, `--max_seed_seqs` and `--min_column_occupancy` are inert. Without it, the full three-round refine loop runs and writes the complete artifact set. |
 | `--chunk_id` | Labels the per-chunk aggregate files **only**. Family names come from the models, so nothing is renumbered. |
 
 ## What identity means here
@@ -29,8 +30,8 @@ A family keeps the name its model carries in its `NAME` field — `1_7` stays `1
 releases, in the filenames *and* in every identity-bearing field inside the outputs. Two
 consequences:
 
-- `<chunk>_updated_metadata.csv`'s `family_id` column holds `1_7`, not a bare integer. That
-  differs from `generate_families`, whose ids are a rank.
+- `<chunk>_updated_metadata.csv`'s `family_id` column holds `1_7`, the id that
+  `generate_families` gave the family, even when `--chunk_id` is now something else.
 - Chunks sharing one output root **must own disjoint family names**. Nothing enforces it,
   because the names come from the input models rather than from `--chunk_id`.
 
@@ -54,13 +55,18 @@ family_id,model_length_before,model_length_after,round1_recruits,full_msa_size,r
 Every field but `family_id`, `model_length_before` and `outcome` may be empty, because a
 family discarded early never reached the stage that would produce one. `model_length_after`
 is the length of the model that recruited the final membership. `retention` is the fraction
-of round 1's own recruits still present at the end — under `--skip_refine` that is 1.0 by
-construction, since there are no later rounds to drift. `converged` is empty under
+of round 1's own recruits still present at the end. Under `--skip_refine` it is usually 1.0,
+since there are no later rounds to drift. It can be lower, because recruiting looks at a
+domain's length and the final membership at its i-Evalue: a sequence that passes
+`--recruit_evalue_cutoff` as a whole, but has no single domain that does, is recruited and
+then lost. Below `--discard_min_starting_membership` the family is discarded, as in a
+refining run. `converged` is empty under
 `--skip_refine`, which runs no convergence test.
 
 `outcome` is `successful` or the discard reason. `no hits in the new database` means the
 model found nothing at all in the new release; `low complexity model - confounding cluster`
-means it found hits and none cleared the envelope-length filter. For an update run that
+means it found hits, but none cleared the envelope-length filter or, at the end, none had a
+domain within `--recruit_evalue_cutoff`. For an update run that
 distinction is the point.
 
 Give each run its own `--output_dir`. Re-running the same models into the same directory is
