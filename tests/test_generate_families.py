@@ -1590,6 +1590,49 @@ def test_extract_records_puts_top_scoring_domain_first() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("lengths", "expected"),
+    [
+        ([40, 100, 95], [100, 40, 95]),  # a fragment ranks first
+        ([400, 60, 100], [100, 400, 60]),  # an unsplit repeat region ranks first
+        ([89, 90], [90, 89]),
+        ([151, 150], [150, 151]),
+        ([110, 100], [110, 100]),  # the first one fits: ranking decides, not length
+        ([40, 400], [40, 400]),  # nothing fits
+        ([40], [40]),
+    ],
+)
+def test_representative_is_the_best_ranked_sequence_that_fits_the_model(
+    lengths: list[int], expected: list[int]
+) -> None:
+    sequences = [gf.Sequence(f"s{length}", "A" * length) for length in lengths]
+    ordered = gf.lead_with_representative(sequences, 100, 0.9)
+    assert [len(sequence.seq) for sequence in ordered] == expected
+
+
+def test_family_led_by_a_fragment_is_kept_with_a_full_length_representative() -> None:
+    """The top hit's best domain is a fragment, too short for a representative."""
+    residues = "MKVLAAGIVGLCAKAYLEHG"
+    family = gf.Family(
+        "repeat",
+        ["repeat", "full"],
+        hmm=gf.run_hmmbuild(
+            text_msa(["a", "b"], [residues, residues], "x" * 20).digitize(gf.ALPHABET), "probe"
+        ),
+        records=[("repeat", 20, 1, 8, 0.0), ("full", 20, 1, 20, 0.0)],
+        qlen=20,
+    )
+    family.finish(
+        family_options(discard_min_rep_length=10, discard_min_starting_membership=0.0),
+        FakeSequences({"repeat": residues, "full": residues}),
+    )
+    assert family.state is gf.FamilyState.SUCCESSFUL
+    assert gf.unmask_sequence_names(gf.Sequence(name, "") for name in family.full_msa.names) == [
+        "full",
+        "repeat",
+    ]
+
+
 def test_prefetch_end_to_end_equivalence(
     tmp_path: Path,
     baseline_output: Path,

@@ -98,6 +98,15 @@ resolution may change results.
   the chunk exit `3`. These letters are treated as `X` in the cluster's first alignment only;
   the written alignments and sequences keep the original letters. Other clusters are
   unaffected.
+- **A family's representative could be a fragment, or many times longer than the model.** It
+  was the best domain of the top-scoring sequence, and a sequence score sums over domains, so
+  repeat proteins often came first. The representative is now the best-ranked member whose
+  length is between `--recruit_hit_length_percentage` and 1.5 times the model length; when no
+  member fits, it is chosen as before. It is the first row of the full alignment, so the order
+  of the members changes with it; the members do not. Families that were discarded only for
+  the length of such a representative can now be kept. In MGnifams 1.1, 6,800 of 34,419
+  representatives would change
+  ([#23](https://github.com/vagkaratzas/mgnifam/issues/23)).
 - **End clipping of a large alignment no longer takes gigabytes of memory**
   ([#49](https://github.com/vagkaratzas/mgnifam/issues/49)).
 - **`generate_families` could overwrite its own input, or delete another chunk's files.** Only

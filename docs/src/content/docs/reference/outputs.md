@@ -61,8 +61,9 @@ separated into `rep_region`.
 `rep_region` is `<start>-<end>` on the parent protein, or `-` when the
 representative spans a whole unsliced record. Those two columns together are the
 `<base>/<start>-<end>` spelling from [Sequence names](/mgnifam/guides/generate-families/#sequence-names), which is also how `<chunk>_reps.fasta` names its
-records. The representative is the highest-scoring
-reported domain of HMMER's top-ranked hit. The header is written before the run starts, so
+records. The representative is the first member, in HMMER's ranking order, whose length is
+between `--recruit_hit_length_percentage` and 1.5 times the model length. When no member
+fits, it is the highest-scoring domain of the top-ranked hit. The header is written before the run starts, so
 a chunk that produces no families still yields a parseable file.
 
 ## Exit status
