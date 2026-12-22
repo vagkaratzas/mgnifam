@@ -289,7 +289,8 @@ class IndexedSequences:
         alphabet has no case.
 
         The memo holds plain strings, never pyhmmer objects. A name is verified against
-        the index on its first read; a missing name is not memoised.
+        the index, and by `check_record_name`, on its first read; a missing name is not
+        memoised.
         """
         sequence = self.cache.get(name)
         if sequence is None:  # a memoised empty record is "", which is not None
@@ -299,6 +300,7 @@ class IndexedSequences:
                 if missing_ok:
                     return None
                 raise
+            check_record_name(name, len(fetched.sequence))
             sequence = self.cache[name] = fetched.sequence.upper()
         return Sequence(name, sequence)
 
@@ -658,16 +660,32 @@ def check_seed_membership(
     return len(original_records & filtered_records) / len(original_records)
 
 
+def check_record_name(name: str, length: int) -> None:
+    """Refuse a database name that the output files would give another meaning.
+
+    In Stockholm files `#` starts a comment and `//` ends the alignment. A name that ends
+    like a region is read as one by `compute_clans`, so it has to be one.
+    """
+    if name.startswith(("#", "//")):
+        raise ValueError(
+            f"sequence name {name!r} starts with '#' or '//', which Stockholm files reserve"
+        )
+    if SLICE_SUFFIX.fullmatch(name) and split_slice_name(name, length) is None:
+        raise ValueError(
+            f"sequence name {name!r} ends like a region, but is not one: a region starts at 1 "
+            f"or later and spans the whole record, here {length} residues"
+        )
+
+
 def split_slice_name(record_name: str, record_length: int) -> tuple[str, int] | None:
     """Split a `<base>/<start>-<end>` name into its parent protein and 1-based start.
 
-    This is the form this module emits, so a representatives FASTA from one release can
-    serve as the database for the next. `<base>` keeps its slashes, so
+    This is the form this module emits. `<base>` keeps its slashes, so
     `3387826881/v1/356-472` is residue 356 of `3387826881/v1`.
 
     Returns None when `record_name` is not a slice, so the caller reads it as the name of
-    a whole protein. That includes a suffix that does not span exactly as many residues as
-    the record holds.
+    a whole protein. That includes a suffix that starts below 1 or does not span exactly as
+    many residues as the record holds; `check_record_name` refuses such a database record.
 
     `<protein>_<start>_<end>` is never a slice: `BU_61_180` is also an ordinary protein ID,
     and its length can match by chance, so nothing in the input tells the two apart.
@@ -676,7 +694,7 @@ def split_slice_name(record_name: str, record_length: int) -> tuple[str, int] | 
     if not slice_match:
         return None
     protein, start, end = slice_match.groups()
-    if int(end) - int(start) + 1 != record_length:
+    if int(start) < 1 or int(end) - int(start) + 1 != record_length:
         return None
     return protein, int(start)
 
@@ -1203,7 +1221,8 @@ def load_clusters(path: str | os.PathLike[str]) -> dict[str, list[str]]:
                 )
             representative, member = fields
             clusters.setdefault(representative, []).append(member)
-    return clusters
+    # A repeated row would give the first alignment the same name twice.
+    return {name: list(dict.fromkeys(members)) for name, members in clusters.items()}
 
 
 def parse_args(args: SequenceCollection[str] | None = None) -> argparse.Namespace:

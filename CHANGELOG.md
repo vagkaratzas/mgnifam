@@ -46,6 +46,16 @@ resolution may change results.
   ```bash
   sed -E '/^>/ s/^>([^ ]+)_([0-9]+)_([0-9]+)( |$)/>\1\/\2-\3\4/' old.fasta > new.fasta
   ```
+- **Breaking: sequence names that the output files would give another meaning are refused**
+  ([#40](https://github.com/vagkaratzas/mgnifam/issues/40)). A name that starts with `#` or
+  `//` made members disappear from the Stockholm files. A name that ends like a region but is
+  not one, such as `p12/1-3` for a protein of 120 residues or `x/0-2`, was read by
+  `compute_clans` as part of another protein. `generate_families` and `update_families` now
+  discard a family that uses such a sequence, name it in the log and exit with `3`.
+  `compute_clans` checks every name of `--fasta_file`, which it now reads whenever it is given,
+  and exits with `2`. Rename such sequences in the FASTA and in the clusters file.
+- The documentation no longer says that `<chunk>_reps.fasta.gz` can be the next run's database
+  as it is: two families can have the same representative, and repeated names are refused.
 - **The first seed alignment is end-clipped like every later one** (`--max_gap_occupancy`).
   A few members much longer than the rest used to stretch the first model, so almost no
   sequence covered `--recruit_hit_length_percentage` of it and the cluster was discarded.
@@ -90,6 +100,9 @@ resolution may change results.
   symlinks and hard links, and the run stops before it writes or deletes anything. A rerun of
   chunk `a` also removed files of a chunk named like `a_1.2`; it now removes only its own
   ([#41](https://github.com/vagkaratzas/mgnifam/issues/41)).
+- A clusters file with the same row twice crashed that family (`duplicate names in alignment
+  sequences`) and made the chunk exit `3`. A repeated member now counts once
+  ([#50](https://github.com/vagkaratzas/mgnifam/issues/50)).
 - `compute_clans` could choose a clan's representative by rounding: two families with equal
   sums of Jaccard values could get sums that differ in the last digit, and the later name
   could win. The sum no longer depends on the order of adding

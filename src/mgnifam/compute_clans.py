@@ -23,8 +23,8 @@ The work runs in three phases, all integer arithmetic, so outputs do not depend 
 `--cpus`, `--worker_memory_mb`, input order or `PYTHONHASHSEED`:
 
 1. Members are parsed in parallel into sorted runs on scratch disk, keyed by a 128-bit
-   blake2b hash of the protein name. If any member is a whole protein, the FASTA is parsed
-   the same way into protein lengths.
+   blake2b hash of the protein name. A FASTA, needed if any member is a whole protein, is
+   parsed the same way into protein lengths, and its names are checked.
 2. Hash ranges sized to the worker budget are processed in parallel: intervals merged per
    (protein, family), then shared-protein and residue-overlap sums added to the triangle.
 3. The triangle is scanned for edges and clans, and the outputs are written. The output
@@ -62,6 +62,7 @@ import numpy as np
 from mgnifam import __version__
 from mgnifam.generate_families import (
     CHUNK_PATTERN,
+    check_record_name,
     configure_logger,
     is_gzipped,
     write_stats,
@@ -334,6 +335,15 @@ class LengthsResult(NamedTuple):
     max_length: int
 
 
+def add_length(writer: RunWriter, name: bytes, length: int) -> None:
+    """Check one FASTA record's name and record its length."""
+    try:
+        check_record_name(name.decode(errors="replace"), length)
+    except ValueError as error:
+        raise InputError(str(error)) from None
+    writer.add(protein_key(name), length)
+
+
 def parse_fasta_task(task: Task, scratch: str, run_rows: int) -> LengthsResult:
     """Record `(key, length)` for every FASTA record whose header starts in the task's range.
 
@@ -349,7 +359,7 @@ def parse_fasta_task(task: Task, scratch: str, run_rows: int) -> LengthsResult:
             if task.end >= 0 and position >= task.end:
                 break
             if name is not None:
-                writer.add(protein_key(name), length)
+                add_length(writer, name, length)
                 records += 1
                 max_length = max(max_length, length)
             header = line[1:].split(None, 1)
@@ -361,7 +371,7 @@ def parse_fasta_task(task: Task, scratch: str, run_rows: int) -> LengthsResult:
         elif task.start == 0 and line.strip():
             raise InputError(f"{location(task, position)}: FASTA must start with '>'")
     if name is not None:
-        writer.add(protein_key(name), length)
+        add_length(writer, name, length)
         records += 1
         max_length = max(max_length, length)
     writer.flush()
@@ -769,7 +779,8 @@ def parse_args(args: SequenceCollection[str] | None = None) -> argparse.Namespac
     parser.add_argument(
         "-f",
         "--fasta_file",
-        help="database FASTA; required when a member is a whole protein (a bare name)",
+        help="database FASTA, to check its names; required when a member is a whole protein "
+        "(a bare name)",
     )
     parser.add_argument("-p", "--cpus", type=int, default=8)
     parser.add_argument("-n", "--chunk_id", default="1", help="prefix for the output files")
@@ -936,12 +947,13 @@ def run_phases(
         time.monotonic() - started,
     )
 
-    if totals.bare_rows:
-        if not options.fasta_file:
-            raise InputError(
-                f"{totals.bare_rows} members are whole proteins (bare names); "
-                "pass the database FASTA with --fasta_file for their lengths"
-            )
+    if totals.bare_rows and not options.fasta_file:
+        raise InputError(
+            f"{totals.bare_rows} members are whole proteins (bare names); "
+            "pass the database FASTA with --fasta_file for their lengths"
+        )
+    # Read without bare members too: only the lengths tell a region from a name like one.
+    if options.fasta_file:
         with worker_pool(options.cpus) as imap:
             work = [
                 (parse_fasta_task, task, str(scratch), sizes.run_rows)
