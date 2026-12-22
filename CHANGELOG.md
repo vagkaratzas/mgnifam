@@ -84,6 +84,12 @@ resolution may change results.
   unaffected.
 - **End clipping of a large alignment no longer takes gigabytes of memory**
   ([#49](https://github.com/vagkaratzas/mgnifam/issues/49)).
+- **`generate_families` could overwrite its own input, or delete another chunk's files.** Only
+  the stats file was checked against the inputs, so a clusters file named like another output,
+  such as `<chunk>_families.tsv`, was replaced. Every output is now checked, also through
+  symlinks and hard links, and the run stops before it writes or deletes anything. A rerun of
+  chunk `a` also removed files of a chunk named like `a_1.2`; it now removes only its own
+  ([#41](https://github.com/vagkaratzas/mgnifam/issues/41)).
 
 ## [4.1.0] - 2026/11/05
 

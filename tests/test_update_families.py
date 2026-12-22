@@ -691,6 +691,38 @@ def test_input_library_cannot_alias_an_aggregate(
     assert list(output.iterdir()) == [source]
 
 
+@pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink"])
+@pytest.mark.parametrize("name", ["9_updated_families.tsv", "9_updated.log"])
+def test_input_fasta_cannot_alias_an_aggregate(
+    tmp_path: Path, generated: Path, small_fasta: Path, name: str, alias: str
+) -> None:
+    destination = tmp_path / "out" / name
+    destination.parent.mkdir()
+    fasta = destination if alias == "direct" else tmp_path / "db.fa"
+    fasta.write_bytes(small_fasta.read_bytes())
+    if alias == "symlink":
+        destination.symlink_to(fasta)
+    elif alias == "hardlink":
+        destination.hardlink_to(fasta)
+    with pytest.raises(ValueError, match="overlaps an input"):
+        update(generated / "hmm", fasta, tmp_path / "out", "--skip_refine")
+    assert fasta.read_bytes() == small_fasta.read_bytes()
+    assert list(destination.parent.iterdir()) == [destination]
+
+
+def test_another_chunks_family_file_is_never_deleted(
+    tmp_path: Path, generated: Path, small_fasta: Path
+) -> None:
+    """The names of the updated families start the same way as the foreign one."""
+    foreign = tmp_path / "out" / "hmm" / f"{family_names(generated)[0]}.2_1.hmm.gz"
+    foreign.parent.mkdir(parents=True)
+    foreign.write_bytes(b"another chunk")
+    with pytest.raises(ValueError, match="does not update"):
+        update(generated / "hmm", small_fasta, tmp_path / "out", "--skip_refine")
+    assert foreign.read_bytes() == b"another chunk"
+    assert [p for p in (tmp_path / "out").rglob("*") if p.is_file()] == [foreign]
+
+
 def test_round_one_recruits_are_adopted_as_members_exactly_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

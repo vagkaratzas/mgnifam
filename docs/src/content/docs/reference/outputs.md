@@ -36,6 +36,10 @@ families, in cluster-file order. The per-family file names, `_families.tsv`,
 `_metadata.csv`, `_converged.txt` and the header of each `_reps.fasta` record all use it,
 so ids stay distinct when chunks with different `--chunk_id` values are read together.
 
+Input files must not overlap output paths, including through symlinks or hard links: the run
+stops before it writes or deletes anything. A rerun first removes the per-family files of its
+own `--chunk_id`, and leaves those of other chunks in place.
+
 Both CSVs carry a header row, so they load with `pandas.read_csv` as they are:
 
 | file | columns |
