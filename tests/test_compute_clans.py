@@ -45,7 +45,7 @@ def run(tmp_path: Path, members: list[Path], *extra: str, out: str = "out", chun
 def edges(root: Path, chunk: str = "t") -> dict[tuple[str, str], list[str]]:
     lines = (root / f"{chunk}_clan_edges.csv").read_text().splitlines()
     assert lines[0] == cc.EDGES_HEADER.strip()
-    return {tuple(line.split(",")[:2]): line.split(",")[2:] for line in lines[1:]}
+    return {tuple(line.split(",")[:2]): line.split(",")[2:6] for line in lines[1:]}
 
 
 def clans(root: Path, chunk: str = "t") -> list[tuple[str, str, str]]:
@@ -97,7 +97,8 @@ def oracle(rows: FAMILY_ROWS, lengths: dict[str, int], chunk: str = "t", **flags
             n_union = len(proteins[a]) + len(proteins[b]) - shared
             if Fraction(i, union) >= jaccard or Fraction(i, smaller) >= containment:
                 edge_lines.append(
-                    f"{a},{b},{shared},{shared / n_union:.6f},{i / union:.6f},{i / smaller:.6f}"
+                    f"{a},{b},{shared},{shared / n_union:.6f},{i / union:.6f},{i / smaller:.6f},"
+                    f"{i},{len(positions[a])},{len(positions[b])}"
                 )
             if Fraction(i, union) >= clan_jaccard:
                 clan_edges.append((a, b, i / union))
@@ -303,9 +304,32 @@ def test_random_inputs_match_a_position_set_oracle(tmp_path: Path, seed: int) ->
     )
     assert code == 0
     expected_edges, expected_clans = oracle(rows, lengths, **flags)
-    assert (root / "t_clan_edges.csv").read_text().splitlines()[1:] == expected_edges
+    lines = (root / "t_clan_edges.csv").read_text().splitlines()[1:]
+    assert [line.rsplit(",", 2)[0] for line in lines] == expected_edges
     assert clans(root) == expected_clans
     assert len(expected_edges) > 20 and expected_clans  # the case is not vacuous
+
+
+def test_family_keys_come_from_the_regions_alone(tmp_path: Path) -> None:
+    rows = [
+        ("A", "P/1-10"),
+        ("A", "Q/5-20"),
+        ("B", "Q/5-12"),  # A's residues, in other pieces and another order
+        ("B", "Q/13-20"),
+        ("B", "P/1-10"),
+        ("C", "P/5-20"),  # A's regions, swapped between the proteins
+        ("C", "Q/1-10"),
+        ("D", "P/1-10"),  # A's size, one residue further
+        ("D", "Q/6-21"),
+    ]
+    code, root = run(tmp_path, [write_members(tmp_path / "m.tsv", rows)], "--min_edge_jaccard", "0")
+    assert code == 0
+    key: dict[str, str] = {}
+    for line in (root / "t_clan_edges.csv").read_text().splitlines()[1:]:
+        a, b, *_, size_a, size_b, key_a, key_b = line.split(",")
+        assert (size_a, size_b) == ("26", "26")
+        assert key.setdefault(a, key_a) == key_a and key.setdefault(b, key_b) == key_b
+    assert key["A"] == key["B"] and len(set(key.values())) == 3
 
 
 def test_outputs_do_not_depend_on_execution_settings(

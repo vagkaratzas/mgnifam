@@ -85,14 +85,22 @@ Written under `--output_dir` (default `output`):
 
 | path | contents |
 |---|---|
-| `<chunk>_clan_edges.csv` | `family_1,family_2,shared_proteins,protein_jaccard,residue_jaccard,residue_containment`, one row per pair passing either edge threshold, `family_1 < family_2`, sorted |
+| `<chunk>_clan_edges.csv` | `family_1,family_2,shared_proteins,protein_jaccard,residue_jaccard,residue_containment,shared_residues,residues_1,residues_2,key_1,key_2`, one row per pair passing either edge threshold, `family_1 < family_2`, sorted |
 | `<chunk>_clans.csv` | `clan_id,family_id,is_representative` |
 | `<chunk>_clans_summary.json` | parameters and counts: rows, families, proteins, pair emissions, pairs sharing a protein, edges, near-redundant pairs (`residue_jaccard >= 0.95`), clans, singletons, clan size histogram |
 | `<chunk>_clans.log` | run log |
 
 Ratios are printed to six decimal places. Families sort by name in byte order, so `14`
-sorts before `3`. Near-redundant pairs are counted, not removed: filter the edge list on
-`residue_jaccard` to see them.
+sorts before `3`. Near-redundant pairs are counted, not removed:
+[`remove_redundant_families`](/mgnifam/guides/remove-redundant-families/) says which families
+to drop.
+
+The last five columns of the edges are for exact work on them. `shared_residues` is
+\|R(A) ∩ R(B)\|, and `residues_1` and `residues_2` are \|R(A)\| and \|R(B)\|, so the ratios can
+be computed without rounding. `key_1` and `key_2` are 64-bit hashes of R(A) and R(B), in
+hexadecimal. A key does not depend on the family's name, so it orders families of equal size
+in the same way whatever the chunks were. Families that cover the same residues have the
+same key.
 
 The summary is written last and atomically, and only after the run has finished reading
 and checking every input. A run rejected for bad input (exit `2`) leaves the output

@@ -271,17 +271,17 @@ Run the legacy script at `-p 1`. At higher core counts its own output is not sta
 `mgnifam` dispatches through `src/mgnifam/cli.py`. Add a module exposing `main(argv)`, add
 it to `COMMANDS`, and set its parser's `prog` to `"mgnifam <name>"`. Subcommands own their
 parsers rather than registering with `add_subparsers`, so each stays directly callable and
-testable without the dispatcher. `remove_redundant` and `merge_families` are expected here.
+testable without the dispatcher. `merge_families` is expected here.
 
 `update_families` imports the algorithm out of `generate_families` and owns only its own
 `main()` loop. **When a third command that shares the HMM family pipeline lands (such as
-`remove_redundant` or `merge_families`), extract the shared machinery into a `_pipeline.py`
+`merge_families`), extract the shared machinery into a `_pipeline.py`
 and make the pipeline commands thin.** Not before: the shape they share is worth observing
 rather than guessing, and the docs (`guides/generate-families.md` and
 `reference/python-api.mdx`) document
 `from mgnifam.generate_families import build_ssi_index` as a public entry point that a move
-would break. `compute_clans` does not count: it uses none of the pipeline, only a few
-small helpers (`write_stats`, `configure_logger`, the name patterns), which it imports.
+would break. `compute_clans` and `remove_redundant_families` do not count: they use none of the
+pipeline, only a few small helpers (such as `write_stats`), which they import.
 
 ## Before you change anything in `update_families.py`
 
@@ -384,6 +384,15 @@ small helpers (`write_stats`, `configure_logger`, the name patterns), which it i
 - Workers are started with `forkserver`, so a monkeypatched module constant does not reach
   them. Tests change work sizes through `sizes_for`, which the parent computes and passes
   down, or run with `-p 1`.
+
+## Before you change anything in `remove_redundant_families.py`
+
+- **Decide on the counts, never on the printed ratios.** Guard:
+  `test_thresholds_are_compared_with_the_exact_counts`.
+- **Size means residues, not members.** Containment is measured against the family with fewer
+  residues, so another order could drop the larger family.
+- **Equal sizes are ordered by the region key, not the name.** Names hold the chunk. Guards:
+  `test_equal_families_do_not_tie_by_name`, `test_family_keys_come_from_the_regions_alone`.
 
 ## Docs that must move together
 

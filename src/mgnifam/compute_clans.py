@@ -12,6 +12,9 @@ computes, exactly:
 - `residue_containment = I / min(|R_A|, |R_B|)`, which catches a small family nested in a
   large one.
 
+Each edge also carries the exact counts I, |R_A| and |R_B|, and per family a key made from
+R(F) alone, so later steps can compare exactly and order equal families without their names.
+
 Clans are the connected components of the pairs at `residue_jaccard >= --clan_jaccard`.
 
 No HMM search and no candidate filter is involved: every pair that shares a protein is
@@ -70,7 +73,8 @@ from mgnifam.generate_families import (
 from mgnifam.update_families import FAMILY_NAME_PATTERN, TRAVERSAL_NAMES
 
 EDGES_HEADER = (
-    "family_1,family_2,shared_proteins,protein_jaccard,residue_jaccard,residue_containment\n"
+    "family_1,family_2,shared_proteins,protein_jaccard,residue_jaccard,residue_containment,"
+    "shared_residues,residues_1,residues_2,key_1,key_2\n"
 )
 CLANS_HEADER = "clan_id,family_id,is_representative\n"
 # Coordinates are stored as uint32 and widened to int64 before any arithmetic, so the
@@ -503,10 +507,20 @@ def accumulate(target: np.ndarray, index: np.ndarray, values: np.ndarray) -> Non
 class UnitResult(NamedTuple):
     proteins_per_family: np.ndarray
     residues_per_family: np.ndarray
+    keys_per_family: np.ndarray
     proteins: int
     pair_emissions: int
     overlap_emissions: int
     max_families_per_protein: int
+
+
+def interval_keys(h1: np.ndarray, start: np.ndarray, end: np.ndarray) -> np.ndarray:
+    """A 64-bit hash of each merged interval; a family's key is their sum modulo 2^64."""
+    # splitmix64: without the mixing, families that swap regions between proteins would tie.
+    key = h1 + ((start << 32) | end).astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+    key = (key ^ (key >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    key = (key ^ (key >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    return key ^ (key >> np.uint64(31))
 
 
 def load_unit(low: int, high: int) -> tuple[np.ndarray, ...]:
@@ -527,8 +541,10 @@ def load_unit(low: int, high: int) -> tuple[np.ndarray, ...]:
     bare = end == 0
     if bare.any():
         end[bare] = bare_lengths(h1[bare], h2[bare], low, high)
-    protein, _ = group_ids(h1, h2)
-    return protein, family, start, end
+    protein, distinct = group_ids(h1, h2)
+    protein_h1 = np.empty(distinct, np.uint64)
+    protein_h1[protein] = h1
+    return protein, family, start, end, protein_h1
 
 
 def bare_lengths(h1: np.ndarray, h2: np.ndarray, low: int, high: int) -> np.ndarray:
@@ -568,14 +584,16 @@ def process_unit(bounds: tuple[int, int]) -> UnitResult:
     """Merge one hash range's intervals and add its pair sums into the triangle."""
     state: UnitState = _UNIT["state"]
     families = state.families
-    protein, family, start, end = load_unit(*bounds)
+    protein, family, start, end, protein_h1 = load_unit(*bounds)
     protein, family, start, end = merge_intervals(protein, family, start, end)
 
     proteins_per_family = np.zeros(families, np.int64)
     residues_per_family = np.zeros(families, np.int64)
+    keys_per_family = np.zeros(families, np.uint64)
     if not len(start):
-        return UnitResult(proteins_per_family, residues_per_family, 0, 0, 0, 0)
+        return UnitResult(proteins_per_family, residues_per_family, keys_per_family, 0, 0, 0, 0)
     np.add.at(residues_per_family, family, end - start + 1)
+    np.add.at(keys_per_family, family, interval_keys(protein_h1[protein], start, end))
     # (protein, family) groups, still in protein-then-family order.
     group_first = np.flatnonzero(
         np.concatenate(([True], (protein[1:] != protein[:-1]) | (family[1:] != family[:-1])))
@@ -613,6 +631,7 @@ def process_unit(bounds: tuple[int, int]) -> UnitResult:
     return UnitResult(
         proteins_per_family,
         residues_per_family,
+        keys_per_family,
         proteins,
         pair_emissions,
         overlap_emissions,
@@ -1033,12 +1052,14 @@ def run_phases(
     )
     proteins_per_family = np.zeros(count, np.int64)
     residues_per_family = np.zeros(count, np.int64)
+    keys_per_family = np.zeros(count, np.uint64)
     proteins = pair_emissions = overlap_emissions = max_k = 0
     try:
         with worker_pool(options.cpus, init_unit_worker, (state,)) as imap:
             for result in imap(process_unit, units):
                 proteins_per_family += result.proteins_per_family
                 residues_per_family += result.residues_per_family
+                keys_per_family += result.keys_per_family
                 proteins += result.proteins
                 pair_emissions += result.pair_emissions
                 overlap_emissions += result.overlap_emissions
@@ -1068,6 +1089,7 @@ def run_phases(
         "families": [name.decode() for name in families],
         "proteins_per_family": proteins_per_family,
         "residues_per_family": residues_per_family,
+        "keys_per_family": keys_per_family,
         "shared": np.memmap(shared_path, dtype=shared_dtype, mode="r") if pairs else None,
         "overlap": np.memmap(overlap_path, dtype="<u8", mode="r") if pairs else None,
         "counts": {
@@ -1101,6 +1123,7 @@ def write_outputs(
     names = data["families"]
     count = len(names)
     n, residues = data["proteins_per_family"], data["residues_per_family"]
+    keys = [f"{key:016x}" for key in data["keys_per_family"].tolist()]
     shared, overlap = data["shared"], data["overlap"]
     rows = np.arange(count + 1, dtype=np.int64)
     row_start = pair_index(rows, rows + 1, count)  # where each family's row of pairs begins
@@ -1139,9 +1162,11 @@ def write_outputs(
             clan_second.append(b[clan])
             clan_weight.append(i[clan] / union[clan])
             for row in np.flatnonzero(keep).tolist():
+                first, second = a[row], b[row]
                 handle.write(
-                    f"{names[a[row]]},{names[b[row]]},{s[row]},{s[row] / protein_union[row]:.6f},"
-                    f"{i[row] / union[row]:.6f},{i[row] / smaller[row]:.6f}\n"
+                    f"{names[first]},{names[second]},{s[row]},{s[row] / protein_union[row]:.6f},"
+                    f"{i[row] / union[row]:.6f},{i[row] / smaller[row]:.6f},"
+                    f"{i[row]},{residues[first]},{residues[second]},{keys[first]},{keys[second]}\n"
                 )
             edges += int(keep.sum())
 

@@ -88,6 +88,8 @@ The documentation covers the rest:
   `--skip_refine`, family identity, and retrying a chunk in place
 - [Computing clans](https://vagkaratzas.github.io/mgnifam/guides/compute-clans/): residue
   overlap, clan thresholds, and sizing a release-scale run
+- [Removing redundant families](https://vagkaratzas.github.io/mgnifam/guides/remove-redundant-families/):
+  which families to drop, from the overlaps that `compute_clans` found
 - [Outputs](https://vagkaratzas.github.io/mgnifam/reference/outputs/): every file, exit
   status, and the MultiQC summary
 - [Reproducibility](https://vagkaratzas.github.io/mgnifam/reference/reproducibility/):

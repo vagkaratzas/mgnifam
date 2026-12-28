@@ -22,6 +22,12 @@ resolution may change results.
   (`members/`) as gzipped FASTA. It is off by default, and no other output changes. A rerun of
   a chunk clears its files in these three folders, also without the flag
   ([#45](https://github.com/vagkaratzas/mgnifam/issues/45)).
+- **`remove_redundant_families` lists the families to drop as redundant**, from the edges and
+  summary of `compute_clans`. Families are visited from largest to smallest, and only a kept
+  family drops others. The minimum residue Jaccard is `0.95`. `--min_containment` also drops
+  nested families; it is off by default, as a contained family can be a real single-domain
+  family. `--protected` names families that are never dropped
+  ([#29](https://github.com/vagkaratzas/mgnifam/issues/29)).
 
 ### Changed
 
@@ -31,6 +37,10 @@ resolution may change results.
 - **`update_families` also refuses an output folder that holds FASTA files of other families**
   in `seed_msa_fasta/`, `full_msa_fasta/` or `members/`, with or without `--write_fasta`
   ([#45](https://github.com/vagkaratzas/mgnifam/issues/45)).
+- **`<chunk>_clan_edges.csv` has five new last columns:** `shared_residues`, `residues_1`,
+  `residues_2`, `key_1` and `key_2`. They hold the exact residue counts, and a key per family
+  made from its regions alone. The first six columns are unchanged. A script that expects
+  exactly six columns must be adapted ([#29](https://github.com/vagkaratzas/mgnifam/issues/29)).
 
 ## [5.0.0] - 2026/12/22
 
