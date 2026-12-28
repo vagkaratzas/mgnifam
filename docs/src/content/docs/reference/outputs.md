@@ -17,6 +17,8 @@ One file per family, so one directory each:
 | `full_msa/<chunk>_<n>.sto.gz` | full alignment |
 | `hmm/<chunk>_<n>.hmm.gz` | the family model: the one whose search found the members |
 | `rf/<chunk>_<n>.txt` | reference-annotation line of the seed alignment: `x` marks the model's match columns |
+| `seed_msa_fasta/<chunk>_<n>.fas.gz`, `full_msa_fasta/<chunk>_<n>.fas.gz` | the two alignments as FASTA, only with `--write_fasta` |
+| `members/<chunk>_<n>.faa.gz` | the members without gaps, only with `--write_fasta` |
 
 One file per chunk, so flat in the output root:
 

@@ -67,7 +67,8 @@ leave coherent output, so that output must not be consumed.
 
 `validate_output_paths()` rejects any output that is an input, also through a link, before the
 first delete or write. A new per-chunk file needs its ending in `CHUNK_SUFFIXES`, a new
-per-family one in `ARTIFACT_SUFFIXES`. `chunk_artifacts()` matches the exact endings, because a
+per-family one in `ARTIFACT_SUFFIXES`. Folders in `FASTA_DIRECTORIES` are created only with
+`--write_fasta`, but always cleared. `chunk_artifacts()` matches the exact endings, because a
 chunk id may hold dots and digits. Guards: `test_outputs_cannot_replace_the_clusters_file`,
 `test_empty_chunk_writes_an_all_zero_summary`,
 `test_rerun_keeps_the_files_of_a_chunk_with_a_similar_name`.
@@ -308,7 +309,7 @@ small helpers (`write_stats`, `configure_logger`, the name patterns), which it i
 - **Refuse foreign families, then clear accepted names before a retry.** An updated
   family keeps its model's name, so `--chunk_id` cannot establish artifact ownership.
   A smaller input set over a larger output set is refused before deleting anything.
-  After collision validation, clear all four exact artifact paths for each input name:
+  After collision validation, clear every path in `ARTIFACT_SUFFIXES` for each input name:
   discarded families must leave no old models, and recruit-only retries must leave no
   old seed/RF files. Cleanup errors abort before aggregate files are opened. Guards:
   `test_a_directory_holding_another_runs_families_is_refused`,

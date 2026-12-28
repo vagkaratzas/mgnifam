@@ -40,6 +40,10 @@ artifact paths and into CSV fields, and it arrives from a file this tool did not
 
 ## Update outputs
 
+With `--write_fasta`, each family's alignments and members are also written as
+[FASTA files](/mgnifam/guides/generate-families/#fasta-files), named by family. Under
+`--skip_refine` there is no seed alignment, so `seed_msa_fasta/` stays empty.
+
 Per-family artifacts land in the same `hmm/`, `full_msa/`, `seed_msa/` and `rf/`
 directories, named by family. Aggregates are `<chunk>_updated_*`: `families.tsv`,
 `metadata.csv`, `discarded.csv`, `successful.txt`, `converged.txt`, `reps.fasta.gz`,
@@ -80,7 +84,8 @@ Input files must not overlap output paths, including through symlinks or hard li
 This is checked before writing, for both model directories and single-file libraries.
 On an accepted retry, previous artifacts for the input family names are removed before
 processing. Discarded families therefore leave no old models, and `--skip_refine` leaves
-no seed/RF files from a previous refine run. A cleanup failure aborts the run.
+no seed/RF files from a previous refine run. FASTA files of an earlier `--write_fasta` run
+are removed too. A cleanup failure aborts the run.
 
 ## Cost
 

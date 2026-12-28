@@ -15,11 +15,22 @@ resolution may change results.
 
 ## [Unreleased]
 
+### Added
+
+- **`--write_fasta` for `generate_families` and `update_families`** also writes each family's
+  seed and full alignment (`seed_msa_fasta/`, `full_msa_fasta/`) and its members without gaps
+  (`members/`) as gzipped FASTA. It is off by default, and no other output changes. A rerun of
+  a chunk clears its files in these three folders, also without the flag
+  ([#45](https://github.com/vagkaratzas/mgnifam/issues/45)).
+
 ### Changed
 
 - **The reason of a failure is also printed to stderr:** one line per failed family (exit `3`),
   and one when the chunk's output is corrupted (exit `1`). The traceback stays in the log, and
   the exit codes are the same ([#65](https://github.com/vagkaratzas/mgnifam/issues/65)).
+- **`update_families` also refuses an output folder that holds FASTA files of other families**
+  in `seed_msa_fasta/`, `full_msa_fasta/` or `members/`, with or without `--write_fasta`
+  ([#45](https://github.com/vagkaratzas/mgnifam/issues/45)).
 
 ## [5.0.0] - 2026/12/22
 
