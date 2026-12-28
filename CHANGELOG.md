@@ -28,6 +28,11 @@ resolution may change results.
   nested families; it is off by default, as a contained family can be a real single-domain
   family. `--protected` names families that are never dropped
   ([#29](https://github.com/vagkaratzas/mgnifam/issues/29)).
+- **`extract_hits` cuts the hits of many families out of one FASTA.** It takes one or more
+  `hmmsearch` domain tables and an indexed FASTA, and writes one `<family>.faa.gz` per family
+  with the domains that pass `--min_model_coverage` and `--evalue_threshold`. Only the proteins
+  that were hit are read, so hundreds of families take seconds
+  ([#44](https://github.com/vagkaratzas/mgnifam/issues/44)).
 
 ### Changed
 

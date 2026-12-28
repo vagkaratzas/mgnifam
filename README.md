@@ -90,6 +90,8 @@ The documentation covers the rest:
   overlap, clan thresholds, and sizing a release-scale run
 - [Removing redundant families](https://vagkaratzas.github.io/mgnifam/guides/remove-redundant-families/):
   which families to drop, from the overlaps that `compute_clans` found
+- [Extracting hits](https://vagkaratzas.github.io/mgnifam/guides/extract-hits/): the hits of
+  many families, from domain tables and one FASTA
 - [Outputs](https://vagkaratzas.github.io/mgnifam/reference/outputs/): every file, exit
   status, and the MultiQC summary
 - [Reproducibility](https://vagkaratzas.github.io/mgnifam/reference/reproducibility/):

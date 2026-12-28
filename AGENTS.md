@@ -280,8 +280,8 @@ and make the pipeline commands thin.** Not before: the shape they share is worth
 rather than guessing, and the docs (`guides/generate-families.md` and
 `reference/python-api.mdx`) document
 `from mgnifam.generate_families import build_ssi_index` as a public entry point that a move
-would break. `compute_clans` and `remove_redundant_families` do not count: they use none of the
-pipeline, only a few small helpers (such as `write_stats`), which they import.
+would break. `compute_clans`, `remove_redundant_families` and `extract_hits` do not count: they
+use none of the pipeline, only a few small helpers (such as `write_stats`), which they import.
 
 ## Before you change anything in `update_families.py`
 
@@ -398,6 +398,11 @@ pipeline, only a few small helpers (such as `write_stats`), which they import.
   residues, so another order could drop the larger family.
 - **Equal sizes are ordered by the region key, not the name.** Names hold the chunk. Guards:
   `test_equal_families_do_not_tie_by_name`, `test_family_keys_come_from_the_regions_alone`.
+
+## Before you change anything in `extract_hits.py`
+
+- **It does not call `check_record_name`,** unlike the other commands: it must accept the
+  names that the scripts of nf-core/proteinfamilies accept.
 
 ## Docs that must move together
 

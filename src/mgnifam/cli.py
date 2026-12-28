@@ -17,6 +17,7 @@ from collections.abc import Callable, Sequence
 from mgnifam import (
     __version__,
     compute_clans,
+    extract_hits,
     generate_families,
     remove_redundant_families,
     update_families,
@@ -24,6 +25,7 @@ from mgnifam import (
 
 COMMANDS: dict[str, Callable[[Sequence[str]], None]] = {
     "compute_clans": compute_clans.main,
+    "extract_hits": extract_hits.main,
     "generate_families": generate_families.main,
     "remove_redundant_families": remove_redundant_families.main,
     "update_families": update_families.main,
