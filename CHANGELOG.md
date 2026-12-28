@@ -15,6 +15,12 @@ resolution may change results.
 
 ## [Unreleased]
 
+### Changed
+
+- **The reason of a failure is also printed to stderr:** one line per failed family (exit `3`),
+  and one when the chunk's output is corrupted (exit `1`). The traceback stays in the log, and
+  the exit codes are the same ([#65](https://github.com/vagkaratzas/mgnifam/issues/65)).
+
 ## [5.0.0] - 2026/12/22
 
 ### Added

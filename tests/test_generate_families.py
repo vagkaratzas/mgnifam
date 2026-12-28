@@ -1364,9 +1364,12 @@ def test_console_script_returns_three_after_a_contained_family_crash(
         cwd=run_directory,
         env=environment,
         check=False,
+        stderr=subprocess.PIPE,
+        text=True,
     )
 
     assert result.returncode == gf.EXIT_CRASHED_FAMILIES
+    assert "subprocess synthetic failure" in result.stderr
     output = run_directory / "output"
     assert "crashed=1" in (output / "chunk.log").read_text()
     stats = json.loads((output / "chunk_mgnifam_stats.json").read_text())
@@ -1412,6 +1415,7 @@ def test_shared_append_failure_is_fatal_not_a_contained_discard(
     small_fasta: Path,
     shared_index: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Once shared output changes, a discard cannot make the chunk coherent again."""
     original = gf.emit_family
@@ -1445,15 +1449,19 @@ def test_shared_append_failure_is_fatal_not_a_contained_discard(
     discarded = csv_rows(output / "chunk_discarded.csv", gf.DISCARDED_HEADER)
     assert all(gf.INTERNAL_ERROR_PREFIX not in row for row in discarded)
     assert "chunk output is corrupted" in (output / "chunk.log").read_text()
+    stderr = capsys.readouterr().err
+    assert "chunk output is corrupted" in stderr
+    assert "successful output failed" in stderr
     assert not (output / "chunk_mgnifam_stats.json").exists()
 
 
-def test_family_guard_contains_only_exceptions() -> None:
+def test_family_guard_contains_only_exceptions(capsys: pytest.CaptureFixture[str]) -> None:
     """The guard converts a failure into a discard, but must not swallow an interrupt."""
     logger = logging.getLogger("mgnifam.test.guard")
     family = gf.Family("rep", ["a"])
     with gf.family_guard(family, logger, "round 2"):
-        raise ValueError("boom")
+        raise ValueError("boom\nbang")
+    assert capsys.readouterr().err == "family rep failed during round 2: ValueError: boom bang\n"
     assert family.state is gf.FamilyState.DISCARDED
     assert family.discard_reason == "internal error during round 2"
 

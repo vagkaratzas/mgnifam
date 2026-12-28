@@ -61,7 +61,7 @@ Three kinds of names are refused, because the output files would give them anoth
   protein of 120 residues, or `x/0-2`.
 
 A name is checked when its sequence is first used, as a cluster member or as a recruited
-sequence. That family is discarded, the log names the sequence, and the run
+sequence. That family is discarded, stderr and the log name the sequence, and the run
 [exits with `3`](/mgnifam/reference/outputs/#exit-status). Rename the sequence in the FASTA
 and in the clusters file, and run again.
 

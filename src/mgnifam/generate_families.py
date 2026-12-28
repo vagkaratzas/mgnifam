@@ -46,6 +46,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -1016,7 +1017,8 @@ def family_guard(family: Family, logger: logging.Logger, stage: str) -> Generato
 
     Only `Exception` is caught: KeyboardInterrupt and SystemExit must still stop the run.
     The traceback goes to the chunk log, because a discard line is a summary and the
-    reason a family blew up is a bug report.
+    reason a family blew up is a bug report. One line with the reason goes to stderr, which
+    is what a workflow manager shows.
 
     Every stage also logs one progress line with its duration, on every exit path. The
     batch-level lines alone left hours of per-family work between them silent.
@@ -1026,8 +1028,11 @@ def family_guard(family: Family, logger: logging.Logger, stage: str) -> Generato
         yield
     except ChunkCorrupted:
         raise
-    except Exception:
+    except Exception as error:
         logger.exception("family %s failed during %s", family.representative, stage)
+        # The type, as some errors have no text, and in one line.
+        reason = " ".join(f"{type(error).__name__}: {error}".split())
+        print(f"family {family.representative} failed during {stage}: {reason}", file=sys.stderr)
         # Commas would split the discarded-clusters CSV; `stage` is caller-supplied text.
         family.discard(f"{INTERNAL_ERROR_PREFIX}{stage}".replace(",", " "), 0.0)
     finally:
@@ -1713,8 +1718,12 @@ def main(args: SequenceCollection[str] | None = None) -> None:
         )
         if crashed:
             raise SystemExit(EXIT_CRASHED_FAMILIES)
-    except ChunkCorrupted:
+    except ChunkCorrupted as error:
         logger.exception("chunk output is corrupted and must not be consumed")
+        print(
+            f"chunk output is corrupted and must not be consumed: {error}: {error.__cause__}",
+            file=sys.stderr,
+        )
         raise SystemExit(1) from None
     finally:
         for handler in logger.handlers:

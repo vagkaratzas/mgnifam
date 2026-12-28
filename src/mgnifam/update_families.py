@@ -36,6 +36,7 @@ import contextlib
 import csv
 import itertools
 import math
+import sys
 import time
 from collections import Counter
 from collections.abc import Sequence as SequenceCollection
@@ -622,8 +623,12 @@ def main(args: SequenceCollection[str] | None = None) -> None:
         write_stats(stats_path, update_stats(root, options, crashed))
         if crashed:
             raise SystemExit(EXIT_CRASHED_FAMILIES)
-    except ChunkCorrupted:
+    except ChunkCorrupted as error:
         logger.exception("chunk output is corrupted and must not be consumed")
+        print(
+            f"chunk output is corrupted and must not be consumed: {error}: {error.__cause__}",
+            file=sys.stderr,
+        )
         raise SystemExit(1) from None
     finally:
         for handler in logger.handlers:

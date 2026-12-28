@@ -78,6 +78,8 @@ stopped:
 | `2` | Usage error from `argparse`. Nothing ran. |
 | `3` | Chunk completed, but one or more families died of an internal error, or used a [refused sequence name](/mgnifam/guides/generate-families/#sequence-names), and were recorded as discards. Output is complete and self-consistent, but those clusters produced no family — re-run the chunk once the cause is fixed, or accept the loss. |
 
+The reason for exit `3`, and for corrupted output with exit `1`, is also printed to stderr.
+
 ## MultiQC
 
 Every completed run (exit `0` or `3`) writes one `<chunk>_mgnifam_stats.json`: counts of

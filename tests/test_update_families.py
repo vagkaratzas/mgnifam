@@ -480,7 +480,11 @@ def test_every_discard_produces_exactly_one_delta_row(
 
 
 def test_a_delta_failure_after_a_discard_append_is_fatal_and_not_re_emitted(
-    tmp_path: Path, generated: Path, small_fasta: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    generated: Path,
+    small_fasta: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The discard branch's shared appends are one commit, like the success branch's.
 
@@ -501,6 +505,7 @@ def test_a_delta_failure_after_a_discard_append_is_fatal_and_not_re_emitted(
         update(generated / "hmm", small_fasta, tmp_path / "out", "--skip_refine")
     assert exit_info.value.code == 1
     assert not stale.exists()
+    assert "no space left on device" in capsys.readouterr().err
 
     discarded = (tmp_path / "out" / "9_updated_discarded.csv").read_text().splitlines()[1:]
     assert len(discarded) == 1, "the discard row was written twice by the re-emit"
