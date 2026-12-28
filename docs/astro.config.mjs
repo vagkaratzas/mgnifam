@@ -35,6 +35,8 @@ export default defineConfig({
             { label: 'Generating families', link: '/guides/generate-families/' },
             { label: 'Updating families', link: '/guides/update-families/' },
             { label: 'Computing clans', link: '/guides/compute-clans/' },
+            { label: 'Removing redundant families', link: '/guides/remove-redundant-families/' },
+            { label: 'Extracting hits', link: '/guides/extract-hits/' },
           ],
         },
         {

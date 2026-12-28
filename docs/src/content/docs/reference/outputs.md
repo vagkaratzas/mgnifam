@@ -4,8 +4,10 @@ description: Every file mgnifam writes, its exit status, and the MultiQC summary
 ---
 
 These are the outputs of `generate_families`. `update_families` writes its own set, described
-in [Updating families](/mgnifam/guides/update-families/#update-outputs), and `compute_clans`
-its own in [Computing clans](/mgnifam/guides/compute-clans/#outputs).
+in [Updating families](/mgnifam/guides/update-families/#update-outputs). The outputs of the
+other commands are in their guides: [`compute_clans`](/mgnifam/guides/compute-clans/#outputs),
+[`remove_redundant_families`](/mgnifam/guides/remove-redundant-families/) and
+[`extract_hits`](/mgnifam/guides/extract-hits/).
 
 Written under `--output_dir` (default: `output`), keyed by `--chunk_id`:
 
@@ -17,6 +19,8 @@ One file per family, so one directory each:
 | `full_msa/<chunk>_<n>.sto.gz` | full alignment |
 | `hmm/<chunk>_<n>.hmm.gz` | the family model: the one whose search found the members |
 | `rf/<chunk>_<n>.txt` | reference-annotation line of the seed alignment: `x` marks the model's match columns |
+| `seed_msa_fasta/<chunk>_<n>.fas.gz`, `full_msa_fasta/<chunk>_<n>.fas.gz` | the two alignments as FASTA, only with `--write_fasta` |
+| `members/<chunk>_<n>.faa.gz` | the members without gaps, only with `--write_fasta` |
 
 One file per chunk, so flat in the output root:
 
@@ -77,6 +81,8 @@ stopped:
 | `1` | Fatal: the run died before finishing. **Output is incomplete and must not be consumed** — re-run the chunk. This is what a dead output sink (ENOSPC, EIO) produces, because the discard re-emit cannot record its own failure. |
 | `2` | Usage error from `argparse`. Nothing ran. |
 | `3` | Chunk completed, but one or more families died of an internal error, or used a [refused sequence name](/mgnifam/guides/generate-families/#sequence-names), and were recorded as discards. Output is complete and self-consistent, but those clusters produced no family — re-run the chunk once the cause is fixed, or accept the loss. |
+
+The reason for exit `3`, and for corrupted output with exit `1`, is also printed to stderr.
 
 ## MultiQC
 

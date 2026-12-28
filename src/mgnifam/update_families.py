@@ -36,6 +36,7 @@ import contextlib
 import csv
 import itertools
 import math
+import sys
 import time
 from collections import Counter
 from collections.abc import Sequence as SequenceCollection
@@ -51,6 +52,7 @@ from mgnifam.generate_families import (
     DISCARDED_HEADER,
     EXIT_CRASHED_FAMILIES,
     FAMILY_DIRECTORIES,
+    FASTA_DIRECTORIES,
     INTERNAL_ERROR_PREFIX,
     MAX_ROUNDS,
     METADATA_HEADER,
@@ -270,14 +272,14 @@ def validate_output_paths(options: argparse.Namespace, names: set[str]) -> None:
 
 
 def prepare_output_directories(
-    root: Path, names: SequenceCollection[str], stats_path: Path
+    root: Path, names: SequenceCollection[str], stats_path: Path, write_fasta: bool
 ) -> None:
     """Refuse foreign families, then clear the input families' previous artifacts.
 
     Call only after input/output collision validation. The input names identify exactly
-    which files a retry may replace. All four artifact types must be cleared even when
-    this run skips refinement: a discarded family must leave no old model behind, and
-    recruit-only output must not retain a previous refinement's seed or RF annotation.
+    which files a retry may replace. All artifact types must be cleared even when this run
+    skips refinement or writes no FASTA: a discarded family must leave no old model behind,
+    and recruit-only output must not retain a previous refinement's seed or RF annotation.
 
     A smaller input set over a larger output set remains an error: nothing identifies
     the omitted families as ours to remove. Check the entire tree before deleting any
@@ -300,7 +302,7 @@ def prepare_output_directories(
             f"({listed}). Use a fresh output_dir, or remove them first."
         )
     stats_path.unlink(missing_ok=True)
-    for directory in FAMILY_DIRECTORIES:
+    for directory in FAMILY_DIRECTORIES + (FASTA_DIRECTORIES if write_fasta else ()):
         (root / directory).mkdir(parents=True, exist_ok=True)
     for directory, suffix in ARTIFACT_SUFFIXES.items():
         for name in names:
@@ -339,11 +341,20 @@ def parse_args(args: SequenceCollection[str] | None = None) -> argparse.Namespac
     parser.add_argument("--output_dir", type=Path, default=Path("output"))
     parser.add_argument("--batch_size", type=int, default=0)
     parser.add_argument("--prefetch_targets", action="store_true")
+    parser.add_argument(
+        "--write_fasta",
+        action="store_true",
+        help="also write each family's alignments and members as gzipped FASTA",
+    )
     return parser.parse_args(args)
 
 
 def open_writers(
-    stack: contextlib.ExitStack, root: Path, chunk: str, indexed: IndexedSequences
+    stack: contextlib.ExitStack,
+    root: Path,
+    chunk: str,
+    indexed: IndexedSequences,
+    write_fasta: bool,
 ) -> Writers:
     prefix = f"{chunk}_updated"
 
@@ -362,6 +373,7 @@ def open_writers(
             deterministic_gzip_text(root / f"{prefix}_reps.fasta.gz")
         ),
         family_delta=text("delta.csv"),  # type: ignore[arg-type]
+        write_fasta=write_fasta,
     )
     # Written before any result, so a chunk that produces no families still parses.
     writers.family_metadata.write(METADATA_HEADER)
@@ -441,7 +453,7 @@ def main(args: SequenceCollection[str] | None = None) -> None:
 
     root = options.output_dir
     stats_path = root / f"{options.chunk_id}_updated_mgnifam_stats.json"
-    prepare_output_directories(root, [name for name, _ in models], stats_path)
+    prepare_output_directories(root, [name for name, _ in models], stats_path, options.write_fasta)
     index_path = resolve_index(options, root)
     logger = configure_logger(root / f"{options.chunk_id}_updated.log")
 
@@ -470,7 +482,9 @@ def main(args: SequenceCollection[str] | None = None) -> None:
                 pyhmmer.easel.SequenceFile(options.fasta_file, digital=True, alphabet=ALPHABET)
             )
             targets = target_file.read_block() if options.prefetch_targets else target_file
-            writers = open_writers(stack, root, options.chunk_id, indexed_sequences)
+            writers = open_writers(
+                stack, root, options.chunk_id, indexed_sequences, options.write_fasta
+            )
 
             success_count = 0
             processed = 0
@@ -622,8 +636,12 @@ def main(args: SequenceCollection[str] | None = None) -> None:
         write_stats(stats_path, update_stats(root, options, crashed))
         if crashed:
             raise SystemExit(EXIT_CRASHED_FAMILIES)
-    except ChunkCorrupted:
+    except ChunkCorrupted as error:
         logger.exception("chunk output is corrupted and must not be consumed")
+        print(
+            f"chunk output is corrupted and must not be consumed: {error}: {error.__cause__}",
+            file=sys.stderr,
+        )
         raise SystemExit(1) from None
     finally:
         for handler in logger.handlers:

@@ -46,6 +46,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -73,8 +74,18 @@ EXIT_CRASHED_FAMILIES = 3
 CHUNK_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
 # Per-family artifacts: one file per family, so they get a directory each. Everything
 # else is a single file per chunk and lives flat in the output root as `<chunk>_*`.
-ARTIFACT_SUFFIXES = {"seed_msa": ".sto.gz", "full_msa": ".sto.gz", "hmm": ".hmm.gz", "rf": ".txt"}
-FAMILY_DIRECTORIES = tuple(ARTIFACT_SUFFIXES)
+ARTIFACT_SUFFIXES = {
+    "seed_msa": ".sto.gz",
+    "full_msa": ".sto.gz",
+    "hmm": ".hmm.gz",
+    "rf": ".txt",
+    "seed_msa_fasta": ".fas.gz",
+    "full_msa_fasta": ".fas.gz",
+    "members": ".faa.gz",
+}
+# Created only with --write_fasta, but always cleared: an earlier run may have written them.
+FASTA_DIRECTORIES = ("seed_msa_fasta", "full_msa_fasta", "members")
+FAMILY_DIRECTORIES = tuple(d for d in ARTIFACT_SUFFIXES if d not in FASTA_DIRECTORIES)
 CHUNK_SUFFIXES = (
     "_families.tsv",
     "_metadata.csv",
@@ -985,6 +996,7 @@ class Writers:
     # `update_families` only. Its per-family delta row is the point of an update run, so it
     # commits alongside the other shared appends rather than in a pass of its own.
     family_delta: IO[str] | None = None
+    write_fasta: bool = False
 
 
 @contextlib.contextmanager
@@ -1006,6 +1018,15 @@ def deterministic_gzip_binary(path: Path) -> Generator[IO[bytes]]:
         yield compressed
 
 
+def write_fasta(path: Path, records: Iterable[tuple[str, str]], width: int) -> None:
+    """Write `(name, row)` records as gzipped FASTA, `width` characters per line."""
+    with deterministic_gzip_text(path) as handle:
+        for name, row in records:
+            handle.write(f">{name}\n")
+            for start in range(0, len(row), width):
+                handle.write(f"{row[start : start + width]}\n")
+
+
 @contextlib.contextmanager
 def family_guard(family: Family, logger: logging.Logger, stage: str) -> Generator[None]:
     """Contain a per-family failure as a discard instead of losing the chunk.
@@ -1016,7 +1037,8 @@ def family_guard(family: Family, logger: logging.Logger, stage: str) -> Generato
 
     Only `Exception` is caught: KeyboardInterrupt and SystemExit must still stop the run.
     The traceback goes to the chunk log, because a discard line is a summary and the
-    reason a family blew up is a bug report.
+    reason a family blew up is a bug report. One line with the reason goes to stderr, which
+    is what a workflow manager shows.
 
     Every stage also logs one progress line with its duration, on every exit path. The
     batch-level lines alone left hours of per-family work between them silent.
@@ -1026,8 +1048,11 @@ def family_guard(family: Family, logger: logging.Logger, stage: str) -> Generato
         yield
     except ChunkCorrupted:
         raise
-    except Exception:
+    except Exception as error:
         logger.exception("family %s failed during %s", family.representative, stage)
+        # The type, as some errors have no text, and in one line.
+        reason = " ".join(f"{type(error).__name__}: {error}".split())
+        print(f"family {family.representative} failed during {stage}: {reason}", file=sys.stderr)
         # Commas would split the discarded-clusters CSV; `stage` is caller-supplied text.
         family.discard(f"{INTERNAL_ERROR_PREFIX}{stage}".replace(",", " "), 0.0)
     finally:
@@ -1075,6 +1100,10 @@ def emit_family(
     A family may arrive with no seed MSA at all -- a recruit-only update never builds one,
     because a seed cannot be recovered from an HMM. The `rf/` and `seed_msa/` artifacts
     are then simply not written, and the caller keeps the originals they still describe.
+
+    With `writers.write_fasta` the rows of each alignment are also written as FASTA: aligned
+    in `seed_msa_fasta/` and `full_msa_fasta/`, and those of the full MSA without gaps in
+    `members/`. Letters are upper case and every gap is `-`.
 
     Only successful families are written to `converged_families`; discarded families
     never receive an id or appear in that file.
@@ -1174,6 +1203,17 @@ def emit_family(
             written.append(path)
             with deterministic_gzip_binary(path) as handle:
                 msa.write(handle, format="pfam")
+            if writers.write_fasta:
+                path = writers.root / f"{directory}_fasta" / f"{family_name}.fas.gz"
+                written.append(path)
+                # Same line widths as HH-suite's reformat.pl and, below, SeqKit.
+                rows = (re.sub(r"[.~]", "-", row).upper() for row in msa.alignment)
+                write_fasta(path, zip(msa.names, rows, strict=True), 100)
+        if writers.write_fasta:
+            path = writers.root / "members" / f"{family_name}.faa.gz"
+            written.append(path)
+            rows = (re.sub(r"[.\-~]", "", row).upper() for row in renumbered_full.alignment)
+            write_fasta(path, zip(renumbered_full.names, rows, strict=True), 60)
     except Exception as error:
         rollback_failures = []
         for path in written:
@@ -1269,6 +1309,11 @@ def parse_args(args: SequenceCollection[str] | None = None) -> argparse.Namespac
     parser.add_argument("--output_dir", type=Path, default=Path("output"))
     parser.add_argument("--batch_size", type=int, default=0)
     parser.add_argument("--prefetch_targets", action="store_true")
+    parser.add_argument(
+        "--write_fasta",
+        action="store_true",
+        help="also write each family's alignments and members as gzipped FASTA",
+    )
     return parser.parse_args(args)
 
 
@@ -1344,7 +1389,7 @@ def validate_output_paths(options: argparse.Namespace) -> None:
     reject_input_aliases(destinations, inputs)
 
 
-def prepare_output_directories(root: Path, chunk: str) -> None:
+def prepare_output_directories(root: Path, chunk: str, write_fasta: bool) -> None:
     """Create the output tree and clear this chunk's per-family artifacts.
 
     Without the clearing step, a rerun that produces fewer families leaves the surplus
@@ -1354,7 +1399,7 @@ def prepare_output_directories(root: Path, chunk: str) -> None:
     no longer holds one.
     """
     (root / f"{chunk}_mgnifam_stats.json").unlink(missing_ok=True)
-    for directory in FAMILY_DIRECTORIES:
+    for directory in FAMILY_DIRECTORIES + (FASTA_DIRECTORIES if write_fasta else ()):
         (root / directory).mkdir(parents=True, exist_ok=True)
     for path in chunk_artifacts(root, chunk):
         path.unlink()
@@ -1526,7 +1571,7 @@ def main(args: SequenceCollection[str] | None = None) -> None:
     root = options.output_dir
     stats_path = root / f"{options.chunk_id}_mgnifam_stats.json"
     validate_output_paths(options)
-    prepare_output_directories(root, options.chunk_id)
+    prepare_output_directories(root, options.chunk_id, options.write_fasta)
     index_path = resolve_index(options, root)
     logger = configure_logger(root / f"{options.chunk_id}.log")
 
@@ -1575,6 +1620,7 @@ def main(args: SequenceCollection[str] | None = None) -> None:
                 family_representatives=stack.enter_context(
                     deterministic_gzip_text(root / f"{options.chunk_id}_reps.fasta.gz")
                 ),
+                write_fasta=options.write_fasta,
             )
             # Written here rather than in `emit_family`, which runs per family: a chunk
             # that produces no families at all still gets a readable, parseable CSV.
@@ -1713,8 +1759,12 @@ def main(args: SequenceCollection[str] | None = None) -> None:
         )
         if crashed:
             raise SystemExit(EXIT_CRASHED_FAMILIES)
-    except ChunkCorrupted:
+    except ChunkCorrupted as error:
         logger.exception("chunk output is corrupted and must not be consumed")
+        print(
+            f"chunk output is corrupted and must not be consumed: {error}: {error.__cause__}",
+            file=sys.stderr,
+        )
         raise SystemExit(1) from None
     finally:
         for handler in logger.handlers:

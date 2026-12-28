@@ -45,7 +45,7 @@ def run(tmp_path: Path, members: list[Path], *extra: str, out: str = "out", chun
 def edges(root: Path, chunk: str = "t") -> dict[tuple[str, str], list[str]]:
     lines = (root / f"{chunk}_clan_edges.csv").read_text().splitlines()
     assert lines[0] == cc.EDGES_HEADER.strip()
-    return {tuple(line.split(",")[:2]): line.split(",")[2:] for line in lines[1:]}
+    return {tuple(line.split(",")[:2]): line.split(",")[2:6] for line in lines[1:]}
 
 
 def clans(root: Path, chunk: str = "t") -> list[tuple[str, str, str]]:
@@ -61,7 +61,11 @@ def outputs(root: Path, chunk: str = "t") -> list[bytes]:
 
 def tiny_sizes(monkeypatch: pytest.MonkeyPatch, **overrides: int) -> None:
     sizes = cc.Sizes(
-        range_bytes=64, run_rows=5, unit_cost=cc.MEMBER_ROW_COST * 80, emission_batch=3
+        range_bytes=64,
+        run_rows=5,
+        unit_cost=cc.MEMBER_ROW_COST * 80,
+        emission_batch=3,
+        pair_rows=8,
     )
     monkeypatch.setattr(cc, "sizes_for", lambda _: sizes._replace(**overrides))
 
@@ -97,7 +101,8 @@ def oracle(rows: FAMILY_ROWS, lengths: dict[str, int], chunk: str = "t", **flags
             n_union = len(proteins[a]) + len(proteins[b]) - shared
             if Fraction(i, union) >= jaccard or Fraction(i, smaller) >= containment:
                 edge_lines.append(
-                    f"{a},{b},{shared},{shared / n_union:.6f},{i / union:.6f},{i / smaller:.6f}"
+                    f"{a},{b},{shared},{shared / n_union:.6f},{i / union:.6f},{i / smaller:.6f},"
+                    f"{i},{len(positions[a])},{len(positions[b])}"
                 )
             if Fraction(i, union) >= clan_jaccard:
                 clan_edges.append((a, b, i / union))
@@ -303,9 +308,32 @@ def test_random_inputs_match_a_position_set_oracle(tmp_path: Path, seed: int) ->
     )
     assert code == 0
     expected_edges, expected_clans = oracle(rows, lengths, **flags)
-    assert (root / "t_clan_edges.csv").read_text().splitlines()[1:] == expected_edges
+    lines = (root / "t_clan_edges.csv").read_text().splitlines()[1:]
+    assert [line.rsplit(",", 2)[0] for line in lines] == expected_edges
     assert clans(root) == expected_clans
     assert len(expected_edges) > 20 and expected_clans  # the case is not vacuous
+
+
+def test_family_keys_come_from_the_regions_alone(tmp_path: Path) -> None:
+    rows = [
+        ("A", "P/1-10"),
+        ("A", "Q/5-20"),
+        ("B", "Q/5-12"),  # A's residues, in other pieces and another order
+        ("B", "Q/13-20"),
+        ("B", "P/1-10"),
+        ("C", "P/5-20"),  # A's regions, swapped between the proteins
+        ("C", "Q/1-10"),
+        ("D", "P/1-10"),  # A's size, one residue further
+        ("D", "Q/6-21"),
+    ]
+    code, root = run(tmp_path, [write_members(tmp_path / "m.tsv", rows)], "--min_edge_jaccard", "0")
+    assert code == 0
+    key: dict[str, str] = {}
+    for line in (root / "t_clan_edges.csv").read_text().splitlines()[1:]:
+        a, b, *_, size_a, size_b, key_a, key_b = line.split(",")
+        assert (size_a, size_b) == ("26", "26")
+        assert key.setdefault(a, key_a) == key_a and key.setdefault(b, key_b) == key_b
+    assert key["A"] == key["B"] and len(set(key.values())) == 3
 
 
 def test_outputs_do_not_depend_on_execution_settings(
@@ -586,15 +614,64 @@ def test_blank_lines_are_skipped(tmp_path: Path) -> None:
     assert code == 0 and edges(root)[("A", "B")][0] == "1"
 
 
-def test_a_full_scratch_disk_fails_before_the_pair_phase(
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
+def test_a_full_scratch_disk_is_named_with_the_space_needed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    write_run = cc.write_run
+
+    def full(path: Path, blocks) -> None:
+        path.symlink_to("/dev/full")
+        try:
+            write_run(path, blocks)
+        finally:
+            assert not path.is_symlink()  # no half-written run is left for other workers
+
+    monkeypatch.setattr(cc, "write_run", full)
+    members = write_members(tmp_path / "m.tsv", [("A", "P/1-10"), ("B", "P/1-10")])
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    assert run(tmp_path, [members], "--tmp_dir", str(scratch))[0] == 1
+    error = capsys.readouterr().err
+    assert f"no space left in {scratch}/" in error and "36 bytes per pair" in error
+    assert not list(scratch.iterdir())
+
+
+def test_scratch_follows_the_pairs_that_share_a_protein(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def full(*_: object) -> None:
-        raise OSError(28, "No space left on device")
+    held = []
+    build_clans = cc.build_clans
 
-    monkeypatch.setattr(cc.os, "posix_fallocate", full, raising=False)
-    members = write_members(tmp_path / "m.tsv", [("A", "P/1-10"), ("B", "P/1-10")])
-    assert run(tmp_path, [members])[0] == 1
+    def measure(*arguments):
+        files = [path for path in (tmp_path / "scratch").rglob("*") if path.is_file()]
+        held.append(sum(path.stat().st_size for path in files))
+        return build_clans(*arguments)
+
+    monkeypatch.setattr(cc, "build_clans", measure)
+    (tmp_path / "scratch").mkdir()
+    # 3,000 families in 1,500 pairs: a table of all pairs would take 54 MB.
+    few = [(f"F{n}", f"P{n // 2}/1-10") for n in range(3000)]
+    members = write_members(tmp_path / "m.tsv", few)
+    assert run(tmp_path, [members], "--tmp_dir", str(tmp_path / "scratch"))[0] == 0
+    assert held.pop() < 100 * len(few) + 36 * 1500
+
+    # 20 families whose 190 pairs come back on each of 50 proteins, in many small batches.
+    often = [(f"F{f}", f"P{n}/1-{10 + f}") for n in range(50) for f in range(20)]
+    alone = [(f"G{n}", f"Q{n}/1-10") for n in range(400)]
+    tiny_sizes(monkeypatch, emission_batch=100, pair_rows=50)
+    # A third of the pairs: runs would be smaller than a table here, but slow to merge.
+    third = [(f"F{f}", f"P{f % 3}_{n}/1-10") for n in range(50) for f in range(33)]
+    for rows, pairs, least, most in (
+        (often, 190, 16 * 190, 16 * 190),
+        (often + alone, 190, 24 * 190, 36 * 190),
+        (third, 165, 16 * 528, 16 * 528),
+    ):
+        members = write_members(tmp_path / "m.tsv", rows)
+        code, root = run(tmp_path, [members], out=f"often{len(rows)}")
+        assert code == 0 and len(edges(root)) == pairs
+        log = (root / "t_clans.log").read_text()
+        assert least <= int(log.split("pair_bytes=")[1].split()[0]) <= most
 
 
 def test_runs_are_not_all_held_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

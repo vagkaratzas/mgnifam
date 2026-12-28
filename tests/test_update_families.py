@@ -116,6 +116,39 @@ def test_refine_writes_the_full_artifact_set(
         ]
 
 
+@pytest.mark.parametrize("mode", [[], ["--skip_refine"]])
+def test_write_fasta_holds_the_rows_of_the_stockholm_files(
+    tmp_path: Path, generated: Path, extra_fasta: Path, mode: list[str]
+) -> None:
+    output = update(generated / "hmm", extra_fasta, tmp_path / "out", "--write_fasta", *mode)
+    plain = update(generated / "hmm", extra_fasta, tmp_path / "plain", *mode)
+    names = family_names(output)
+    assert names
+    for path in plain.glob("**/*"):
+        if path.is_file() and path.suffix not in (".log", ".ssi"):
+            assert (output / path.relative_to(plain)).read_bytes() == path.read_bytes()
+    assert not any((plain / directory).exists() for directory in update_families.FASTA_DIRECTORIES)
+
+    def rows(path: Path) -> list[tuple[str, str]]:
+        with pyhmmer.easel.MSAFile(path, digital=False) as handle:
+            msa = handle.read()
+        return [
+            (name, row.replace(".", "-").upper())
+            for name, row in zip(msa.names, msa.alignment, strict=True)
+        ]
+
+    assert len(list((output / "seed_msa_fasta").iterdir())) == (0 if mode else len(names))
+    for name in names:
+        for directory in ("full_msa",) if mode else ("full_msa", "seed_msa"):
+            stockholm = rows(output / directory / f"{name}.sto.gz")
+            assert rows(output / f"{directory}_fasta" / f"{name}.fas.gz") == stockholm
+        with gzip.open(output / "members" / f"{name}.faa.gz", "rt") as handle:
+            records = [record.split("\n", 1) for record in handle.read().split(">")[1:]]
+        members = [(name, row.replace("\n", "")) for name, row in records]
+        full = rows(output / "full_msa" / f"{name}.sto.gz")
+        assert members == [(name, row.replace("-", "")) for name, row in full]
+
+
 def test_skip_refine_searches_once_and_refine_at_most_three_times(
     tmp_path: Path, generated: Path, extra_fasta: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -480,7 +513,11 @@ def test_every_discard_produces_exactly_one_delta_row(
 
 
 def test_a_delta_failure_after_a_discard_append_is_fatal_and_not_re_emitted(
-    tmp_path: Path, generated: Path, small_fasta: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    generated: Path,
+    small_fasta: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The discard branch's shared appends are one commit, like the success branch's.
 
@@ -501,6 +538,7 @@ def test_a_delta_failure_after_a_discard_append_is_fatal_and_not_re_emitted(
         update(generated / "hmm", small_fasta, tmp_path / "out", "--skip_refine")
     assert exit_info.value.code == 1
     assert not stale.exists()
+    assert "no space left on device" in capsys.readouterr().err
 
     discarded = (tmp_path / "out" / "9_updated_discarded.csv").read_text().splitlines()[1:]
     assert len(discarded) == 1, "the discard row was written twice by the re-emit"
@@ -527,9 +565,10 @@ def test_retry_artifacts_match_the_new_outcome(
     outcome: str,
 ) -> None:
     output = tmp_path / "out"
-    update(generated / "hmm", extra_fasta, output)
-    assert list((output / "seed_msa").iterdir())
-    args = [] if outcome == "crash" else ["--skip_refine"]
+    update(generated / "hmm", extra_fasta, output, "--write_fasta")
+    for directory in update_families.ARTIFACT_SUFFIXES:
+        assert list((output / directory).iterdir())
+    args = ["--write_fasta"] if outcome == "crash" else ["--skip_refine"]
     if outcome == "discard":
         args += ["--discard_min_rep_length", "2000"]
     if outcome == "crash":

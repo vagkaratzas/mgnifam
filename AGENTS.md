@@ -67,7 +67,8 @@ leave coherent output, so that output must not be consumed.
 
 `validate_output_paths()` rejects any output that is an input, also through a link, before the
 first delete or write. A new per-chunk file needs its ending in `CHUNK_SUFFIXES`, a new
-per-family one in `ARTIFACT_SUFFIXES`. `chunk_artifacts()` matches the exact endings, because a
+per-family one in `ARTIFACT_SUFFIXES`. Folders in `FASTA_DIRECTORIES` are created only with
+`--write_fasta`, but always cleared. `chunk_artifacts()` matches the exact endings, because a
 chunk id may hold dots and digits. Guards: `test_outputs_cannot_replace_the_clusters_file`,
 `test_empty_chunk_writes_an_all_zero_summary`,
 `test_rerun_keeps_the_files_of_a_chunk_with_a_similar_name`.
@@ -270,17 +271,17 @@ Run the legacy script at `-p 1`. At higher core counts its own output is not sta
 `mgnifam` dispatches through `src/mgnifam/cli.py`. Add a module exposing `main(argv)`, add
 it to `COMMANDS`, and set its parser's `prog` to `"mgnifam <name>"`. Subcommands own their
 parsers rather than registering with `add_subparsers`, so each stays directly callable and
-testable without the dispatcher. `remove_redundant` and `merge_families` are expected here.
+testable without the dispatcher. `merge_families` is expected here.
 
 `update_families` imports the algorithm out of `generate_families` and owns only its own
 `main()` loop. **When a third command that shares the HMM family pipeline lands (such as
-`remove_redundant` or `merge_families`), extract the shared machinery into a `_pipeline.py`
+`merge_families`), extract the shared machinery into a `_pipeline.py`
 and make the pipeline commands thin.** Not before: the shape they share is worth observing
 rather than guessing, and the docs (`guides/generate-families.md` and
 `reference/python-api.mdx`) document
 `from mgnifam.generate_families import build_ssi_index` as a public entry point that a move
-would break. `compute_clans` does not count: it uses none of the pipeline, only a few
-small helpers (`write_stats`, `configure_logger`, the name patterns), which it imports.
+would break. `compute_clans`, `remove_redundant_families` and `extract_hits` do not count: they
+use none of the pipeline, only a few small helpers (such as `write_stats`), which they import.
 
 ## Before you change anything in `update_families.py`
 
@@ -308,7 +309,7 @@ small helpers (`write_stats`, `configure_logger`, the name patterns), which it i
 - **Refuse foreign families, then clear accepted names before a retry.** An updated
   family keeps its model's name, so `--chunk_id` cannot establish artifact ownership.
   A smaller input set over a larger output set is refused before deleting anything.
-  After collision validation, clear all four exact artifact paths for each input name:
+  After collision validation, clear every path in `ARTIFACT_SUFFIXES` for each input name:
   discarded families must leave no old models, and recruit-only retries must leave no
   old seed/RF files. Cleanup errors abort before aggregate files are opened. Guards:
   `test_a_directory_holding_another_runs_families_is_refused`,
@@ -372,9 +373,14 @@ small helpers (`write_stats`, `configure_logger`, the name patterns), which it i
   signal (OOM, SIGBUS) loses its task in a `Pool` and the parent waits forever; the executor
   raises `BrokenProcessPool`, which exits 1. Guard:
   `test_a_killed_worker_fails_the_run_instead_of_hanging`.
-- **The pair triangle is reserved with `posix_fallocate` before Phase B.** A sparse file gets
-  its blocks only as workers write through the map, so a full disk would kill them with
-  SIGBUS instead of raising. Guard: `test_a_full_scratch_disk_fails_before_the_pair_phase`.
+- **Pair sums live in 64 stripes of the pair index, each a stack of sorted runs or one table.**
+  A run stays at least twice as large as all later ones together, which bounds the disk by the
+  distinct pairs. A stripe changes to a table when its runs reach a quarter of one, as merging
+  large runs again and again is slow. The table is written with
+  zeros first, never left sparse: a full disk would kill a worker with SIGBUS at a mapped hole.
+  `write_run` removes a file it could not finish, so other workers never read half of one.
+  Guards: `test_scratch_follows_the_pairs_that_share_a_protein`,
+  `test_a_full_scratch_disk_is_named_with_the_space_needed`.
 - **Run keys are searched with `bisect`, not `np.searchsorted`.** `run["h1"]` is a strided
   view of a memmap, which `searchsorted` copies whole on every call.
 - **Runs are mapped per lookup, never cached.** Each `np.memmap` holds a file descriptor,
@@ -383,6 +389,20 @@ small helpers (`write_stats`, `configure_logger`, the name patterns), which it i
 - Workers are started with `forkserver`, so a monkeypatched module constant does not reach
   them. Tests change work sizes through `sizes_for`, which the parent computes and passes
   down, or run with `-p 1`.
+
+## Before you change anything in `remove_redundant_families.py`
+
+- **Decide on the counts, never on the printed ratios.** Guard:
+  `test_thresholds_are_compared_with_the_exact_counts`.
+- **Size means residues, not members.** Containment is measured against the family with fewer
+  residues, so another order could drop the larger family.
+- **Equal sizes are ordered by the region key, not the name.** Names hold the chunk. Guards:
+  `test_equal_families_do_not_tie_by_name`, `test_family_keys_come_from_the_regions_alone`.
+
+## Before you change anything in `extract_hits.py`
+
+- **It does not call `check_record_name`,** unlike the other commands: it must accept the
+  names that the scripts of nf-core/proteinfamilies accept.
 
 ## Docs that must move together
 

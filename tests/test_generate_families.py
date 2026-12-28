@@ -829,8 +829,9 @@ def test_csv_rows_round_trip_comma_and_quote_bearing_names(
     assert len(metadata_row) == len(gf.METADATA_HEADER.strip().split(","))
 
 
+@pytest.mark.parametrize("write_fasta", [False, True])
 def test_failed_artifact_write_leaves_no_row_in_the_shared_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write_fasta: bool
 ) -> None:
     """A family that dies mid-emit must not be recorded as successful *and* discarded.
 
@@ -842,7 +843,7 @@ def test_failed_artifact_write_leaves_no_row_in_the_shared_files(
     rather than a "nothing was written before the first gzip" test.
     """
     store = FakeSequences({"a": "AAAA", "b": "AAAT"})
-    for directory in gf.FAMILY_DIRECTORIES:
+    for directory in gf.ARTIFACT_SUFFIXES:
         (tmp_path / directory).mkdir()
     writers = gf.Writers(
         root=tmp_path,
@@ -853,6 +854,7 @@ def test_failed_artifact_write_leaves_no_row_in_the_shared_files(
         converged_families=io.StringIO(),
         family_metadata=io.StringIO(),
         family_representatives=io.StringIO(),
+        write_fasta=write_fasta,
     )
     family = gf.Family(
         "a",
@@ -865,8 +867,11 @@ def test_failed_artifact_write_leaves_no_row_in_the_shared_files(
         ever_converged=True,
     )
 
-    original = gf.deterministic_gzip_binary
-    remaining = 3  # rf is a write_text; the gzipped ones are hmm, seed_msa, full_msa.
+    # rf is a write_text; the gzipped ones are hmm, seed_msa, full_msa, and as text the
+    # three FASTA files, which come last.
+    writer = "deterministic_gzip_text" if write_fasta else "deterministic_gzip_binary"
+    original = getattr(gf, writer)
+    remaining = 3
 
     def failing(path: Path):  # type: ignore[no-untyped-def]
         nonlocal remaining
@@ -875,7 +880,7 @@ def test_failed_artifact_write_leaves_no_row_in_the_shared_files(
             raise OSError("no space left on device")
         return original(path)
 
-    monkeypatch.setattr(gf, "deterministic_gzip_binary", failing)
+    monkeypatch.setattr(gf, writer, failing)
     with pytest.raises(OSError, match="no space left"):
         gf.emit_family(family, 0, "chunk", writers)
 
@@ -892,7 +897,7 @@ def test_failed_artifact_write_leaves_no_row_in_the_shared_files(
     # The per-family files the failed emit did manage to write are rolled back, so the
     # discard row below is not contradicted by a `chunk_1.*` artifact left on disk. That
     # matters when no later family in the chunk succeeds to overwrite the name.
-    for directory in gf.FAMILY_DIRECTORIES:
+    for directory in gf.ARTIFACT_SUFFIXES:
         assert list((tmp_path / directory).iterdir()) == []
 
     # What `main` does next: the guard discards, and the re-emit writes only that row.
@@ -1138,12 +1143,16 @@ def test_rerun_removes_stale_family_artifacts(
     arguments = cli_args(
         fixture_directory / "clustering.tsv", small_fasta, fasta_index=shared_index
     )
-    output = run_pipeline(run_directory, arguments)
+    # The rerun has no --write_fasta and must still clear the FASTA files.
+    output = run_pipeline(run_directory, [*arguments, "--write_fasta"])
+    assert (output / "members" / "chunk_3.faa.gz").is_file()
     reduced_clusters = tmp_path / "reduced.tsv"
     reduced_clusters.write_text(
         "\n".join((fixture_directory / "clustering.tsv").read_text().splitlines()[:9]) + "\n"
     )
     run_pipeline(run_directory, cli_args(reduced_clusters, small_fasta, fasta_index=shared_index))
+    for directory in gf.FASTA_DIRECTORIES:
+        assert not list((output / directory).iterdir())
     for directory in gf.FAMILY_DIRECTORIES:
         assert all(
             "chunk_2." not in path.name and "chunk_3." not in path.name
@@ -1364,9 +1373,12 @@ def test_console_script_returns_three_after_a_contained_family_crash(
         cwd=run_directory,
         env=environment,
         check=False,
+        stderr=subprocess.PIPE,
+        text=True,
     )
 
     assert result.returncode == gf.EXIT_CRASHED_FAMILIES
+    assert "subprocess synthetic failure" in result.stderr
     output = run_directory / "output"
     assert "crashed=1" in (output / "chunk.log").read_text()
     stats = json.loads((output / "chunk_mgnifam_stats.json").read_text())
@@ -1412,6 +1424,7 @@ def test_shared_append_failure_is_fatal_not_a_contained_discard(
     small_fasta: Path,
     shared_index: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Once shared output changes, a discard cannot make the chunk coherent again."""
     original = gf.emit_family
@@ -1445,15 +1458,19 @@ def test_shared_append_failure_is_fatal_not_a_contained_discard(
     discarded = csv_rows(output / "chunk_discarded.csv", gf.DISCARDED_HEADER)
     assert all(gf.INTERNAL_ERROR_PREFIX not in row for row in discarded)
     assert "chunk output is corrupted" in (output / "chunk.log").read_text()
+    stderr = capsys.readouterr().err
+    assert "chunk output is corrupted" in stderr
+    assert "successful output failed" in stderr
     assert not (output / "chunk_mgnifam_stats.json").exists()
 
 
-def test_family_guard_contains_only_exceptions() -> None:
+def test_family_guard_contains_only_exceptions(capsys: pytest.CaptureFixture[str]) -> None:
     """The guard converts a failure into a discard, but must not swallow an interrupt."""
     logger = logging.getLogger("mgnifam.test.guard")
     family = gf.Family("rep", ["a"])
     with gf.family_guard(family, logger, "round 2"):
-        raise ValueError("boom")
+        raise ValueError("boom\nbang")
+    assert capsys.readouterr().err == "family rep failed during round 2: ValueError: boom bang\n"
     assert family.state is gf.FamilyState.DISCARDED
     assert family.discard_reason == "internal error during round 2"
 
@@ -1763,6 +1780,49 @@ def test_hmmalign_forwards_cpus(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pyhmmer.hmmer, "hmmalign", fake_hmmalign)
     gf.run_hmmalign(object(), [gf.Sequence("a", "AAAA")], 3)
     assert observed == {"cpus": 3, "trim": False}
+
+
+def test_write_fasta_adds_the_stockholm_rows_and_changes_nothing_else(
+    tmp_path: Path,
+    baseline_output: Path,
+    fixture_directory: Path,
+    small_fasta: Path,
+    shared_index: Path,
+) -> None:
+    arguments = cli_args(
+        fixture_directory / "clustering.tsv", small_fasta, fasta_index=shared_index
+    )
+    output = run_pipeline(tmp_path, [*arguments, "--write_fasta"])
+
+    expected = scientific_artifacts(baseline_output)
+    assert not any((baseline_output / name).exists() for name in gf.FASTA_DIRECTORIES)
+    for name, contents in list(expected.items()):
+        directory, _, filename = name.partition("/")
+        if directory not in ("seed_msa", "full_msa"):
+            continue
+        family = filename.removesuffix(".sto.gz")
+        # Pfam format: one "name row" line per sequence.
+        lines = gzip.decompress(contents).decode().splitlines()
+        rows = [line.split() for line in lines if line and not line.startswith(("#", "//"))]
+        aligned = [(name, row.replace(".", "-").upper()) for name, row in rows]
+        expected[f"{directory}_fasta/{family}.fas.gz"] = fasta_text(aligned, 100)
+        if directory == "full_msa":
+            members = [(name, row.replace("-", "")) for name, row in aligned]
+            expected[f"members/{family}.faa.gz"] = fasta_text(members, 60)
+
+    actual = {
+        name: gzip.decompress(contents) if name.startswith(gf.FASTA_DIRECTORIES) else contents
+        for name, contents in scientific_artifacts(output).items()
+    }
+    assert actual == expected
+    assert sum(name.startswith("members/") for name in actual) == 3
+
+
+def fasta_text(records: list[tuple[str, str]], width: int) -> bytes:
+    return "".join(
+        f">{name}\n" + "".join(f"{line}\n" for line in re.findall(f".{{1,{width}}}", row))
+        for name, row in records
+    ).encode()
 
 
 def test_declared_outputs_parse_and_long_fixture_runs(
@@ -2201,7 +2261,13 @@ def test_empty_chunk_writes_an_all_zero_summary(
 
 @pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink"])
 @pytest.mark.parametrize(
-    "name", [*(f"a{suffix}" for suffix in gf.CHUNK_SUFFIXES), "db.fa.ssi", "rf/a_1.txt"]
+    "name",
+    [
+        *(f"a{suffix}" for suffix in gf.CHUNK_SUFFIXES),
+        "db.fa.ssi",
+        "rf/a_1.txt",
+        "members/a_1.faa.gz",
+    ],
 )
 def test_outputs_cannot_replace_the_clusters_file(
     tmp_path: Path, fixture_directory: Path, small_fasta: Path, name: str, alias: str

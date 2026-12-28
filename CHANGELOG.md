@@ -15,6 +15,45 @@ resolution may change results.
 
 ## [Unreleased]
 
+### Added
+
+- **`--write_fasta` for `generate_families` and `update_families`** also writes each family's
+  seed and full alignment (`seed_msa_fasta/`, `full_msa_fasta/`) and its members without gaps
+  (`members/`) as gzipped FASTA. It is off by default, and no other output changes. A rerun of
+  a chunk clears its files in these three folders, also without the flag
+  ([#45](https://github.com/vagkaratzas/mgnifam/issues/45)).
+- **`remove_redundant_families` lists the families to drop as redundant**, from the edges and
+  summary of `compute_clans`. Families are visited from largest to smallest, and only a kept
+  family drops others. The minimum residue Jaccard is `0.95`. `--min_containment` also drops
+  nested families; it is off by default, as a contained family can be a real single-domain
+  family. `--protected` names families that are never dropped
+  ([#29](https://github.com/vagkaratzas/mgnifam/issues/29)).
+- **`extract_hits` cuts the hits of many families out of one FASTA.** It takes one or more
+  `hmmsearch` domain tables and an indexed FASTA, and writes one `<family>.faa.gz` per family
+  with the domains that pass `--min_model_coverage` and `--evalue_threshold`. Only the proteins
+  that were hit are read, so hundreds of families take seconds
+  ([#44](https://github.com/vagkaratzas/mgnifam/issues/44)).
+
+### Changed
+
+- **The reason of a failure is also printed to stderr:** one line per failed family (exit `3`),
+  and one when the chunk's output is corrupted (exit `1`). The traceback stays in the log, and
+  the exit codes are the same ([#65](https://github.com/vagkaratzas/mgnifam/issues/65)).
+- **`update_families` also refuses an output folder that holds FASTA files of other families**
+  in `seed_msa_fasta/`, `full_msa_fasta/` or `members/`, with or without `--write_fasta`
+  ([#45](https://github.com/vagkaratzas/mgnifam/issues/45)).
+- **`<chunk>_clan_edges.csv` has five new last columns:** `shared_residues`, `residues_1`,
+  `residues_2`, `key_1` and `key_2`. They hold the exact residue counts, and a key per family
+  made from its regions alone. The first six columns are unchanged. A script that expects
+  exactly six columns must be adapted ([#29](https://github.com/vagkaratzas/mgnifam/issues/29)).
+- **`compute_clans` stores only the pairs of families that share a protein.** It used to reserve
+  12 bytes of scratch disk for every possible pair: 2.4 GB at 20,000 families, now a few MB when
+  few of them share proteins. When more than about a tenth of the pairs share a protein, it
+  needs up to 1.4 times the space for pairs, and the pair phase can take twice as long. A full scratch disk is now found during the
+  pair phase instead of before it, and the message names the folder and the space needed. Clans
+  with millions of edges take less memory. The results do not change
+  ([#48](https://github.com/vagkaratzas/mgnifam/issues/48)).
+
 ## [5.0.0] - 2026/12/22
 
 ### Added

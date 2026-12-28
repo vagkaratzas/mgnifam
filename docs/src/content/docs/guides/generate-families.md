@@ -61,7 +61,7 @@ Three kinds of names are refused, because the output files would give them anoth
   protein of 120 residues, or `x/0-2`.
 
 A name is checked when its sequence is first used, as a cluster member or as a recruited
-sequence. That family is discarded, the log names the sequence, and the run
+sequence. That family is discarded, stderr and the log name the sequence, and the run
 [exits with `3`](/mgnifam/reference/outputs/#exit-status). Rename the sequence in the FASTA
 and in the clusters file, and run again.
 
@@ -108,6 +108,7 @@ of an error.
 | `--output_dir` | `output` | Root directory for every generated file and folder. |
 | `--batch_size` | `2 * cpus` | How many families are searched per `hmmsearch` wave. Keep it `>= cpus`. Memory grows with it: every sequence a batch recruits stays in RAM until the batch is written. |
 | `--prefetch_targets` | off | Load the database into RAM once instead of streaming it per query. Faster, `O(database)` memory, **identical results**. |
+| `--write_fasta` | off | Also write each family's alignments and members as gzipped FASTA. See [FASTA files](#fasta-files). |
 
 Streaming re-reads and re-parses the database once per query. `--prefetch_targets`
 parses it once and keeps it in RAM; the results are byte-identical either way, so the
@@ -138,6 +139,22 @@ byte-identical: `esl-sfetch` also records each record's `data_offset` and
 `record_length`, which enables `esl-sfetch -c <from>..<to>` subsequence fetches against
 its own index but not against ours, and it sizes the index's filename field from the
 path you typed, so its output is not reproducible across directories. Ours is.
+
+## FASTA files
+
+`--write_fasta` adds three files per family, with the same sequences in the same order as its
+Stockholm files. All other outputs stay the same.
+
+| file | content |
+|---|---|
+| `seed_msa_fasta/<chunk>_<n>.fas.gz` | seed alignment, 100 characters per line |
+| `full_msa_fasta/<chunk>_<n>.fas.gz` | full alignment, 100 characters per line |
+| `members/<chunk>_<n>.faa.gz` | the members: the rows of the full alignment without gaps, 60 characters per line |
+
+All letters are upper case and every gap is `-`, so the FASTA files no longer show which
+residues are insertions. The Stockholm files do, in lower case.
+
+A rerun without the flag removes the FASTA files that an earlier run of the same chunk wrote.
 
 ## Indexing a very large database
 
