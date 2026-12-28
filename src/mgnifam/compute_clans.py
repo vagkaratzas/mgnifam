@@ -19,8 +19,8 @@ Clans are the connected components of the pairs at `residue_jaccard >= --clan_ja
 
 No HMM search and no candidate filter is involved: every pair that shares a protein is
 scored. The cost is the number of family pairs per protein, `sum k(k-1)/2`, not the number
-of family pairs, and memory is bounded by `--worker_memory_mb` per worker plus a dense
-upper triangle of per-pair sums (12 bytes a pair).
+of family pairs. Memory is bounded by `--worker_memory_mb` per worker, and the per-pair sums
+are kept on scratch disk, only for pairs that share a protein.
 
 The work runs in three phases, all integer arithmetic, so outputs do not depend on
 `--cpus`, `--worker_memory_mb`, input order or `PYTHONHASHSEED`:
@@ -29,16 +29,19 @@ The work runs in three phases, all integer arithmetic, so outputs do not depend 
    blake2b hash of the protein name. A FASTA, needed if any member is a whole protein, is
    parsed the same way into protein lengths, and its names are checked.
 2. Hash ranges sized to the worker budget are processed in parallel: intervals merged per
-   (protein, family), then shared-protein and residue-overlap sums added to the triangle.
-3. The triangle is scanned for edges and clans, and the outputs are written. The output
-   tree is not touched before this phase, so a rejected run leaves a previous result as it
-   was.
+   (protein, family), then shared-protein and residue-overlap sums written as sorted runs
+   of pairs, which are merged as they come in. The pair index is cut into stripes, and one
+   where many pairs share a protein changes to a table of all its pairs.
+3. The pairs are scanned in order for edges and clans, and the outputs are written.
+   The output tree is not touched before this phase, so a rejected run leaves a previous
+   result as it was.
 """
 
 import argparse
 import array
 import bisect
 import contextlib
+import errno
 import gzip
 import hashlib
 import logging
@@ -89,7 +92,12 @@ SCIENTIFIC_PARAMETERS = ("min_edge_jaccard", "min_edge_containment", "clan_jacca
 # 2^12 buckets by the top bits of the protein hash. Units group consecutive buckets by
 # their actual counts, and a bucket over budget is split further by hash sub-range.
 BUCKET_BITS = 12
-LOCK_STRIPES = 64
+# The pair indices are cut into this many ranges, each with its own runs and lock.
+PAIR_STRIPES = 64
+# A pair in a run is three int64: pair index, shared proteins, shared residues. A table has
+# the last two, as two columns, for every pair of its stripe.
+PAIR_BYTES = 24
+TABLE_BYTES = 16
 
 RECORD = np.dtype([("h1", "<u8"), ("h2", "<u8"), ("fam", "<u4"), ("start", "<u4"), ("end", "<u4")])
 LENGTH_RECORD = np.dtype([("h1", "<u8"), ("h2", "<u8"), ("length", "<u8")])
@@ -126,11 +134,13 @@ class Sizes(NamedTuple):
     run_rows: int  # records buffered before a sorted run is written
     unit_cost: int  # bytes of rows one Phase B unit may load
     emission_batch: int  # pair emissions per reduction batch
+    pair_rows: int  # pair sums a worker holds, and reads per step of a merge
 
 
 MEMBER_ROW_COST = 192  # a loaded member row with its sorted copies and int64 promotions
 LENGTH_ROW_COST = 96
 EMISSION_COST = 96
+PAIR_ROW_COST = 96  # a held pair sum with its sorted copies
 # A buffered member row (16 key bytes, three 8-byte values) plus the 28-byte record it
 # becomes at flush peaks near 68 bytes; the rest is allocator over-allocation and slack.
 RUN_ROW_COST = 96
@@ -142,7 +152,8 @@ def sizes_for(worker_memory_mb: int) -> Sizes:
         range_bytes=max(2**16, budget // 4),
         run_rows=max(1, budget // (2 * RUN_ROW_COST)),
         unit_cost=budget // 2,
-        emission_batch=max(1, budget // (2 * EMISSION_COST)),
+        emission_batch=max(1, budget // (4 * EMISSION_COST)),
+        pair_rows=max(1, budget // (4 * PAIR_ROW_COST)),
     )
 
 
@@ -454,10 +465,9 @@ class UnitState:
     length_runs: list[tuple[str, int]]
     remap_path: str
     families: int
-    shared_path: str | None
-    shared_dtype: str
-    overlap_path: str | None
+    pairs_dir: str
     emission_batch: int
+    pair_rows: int
     locks: list[Any]
 
 
@@ -468,11 +478,6 @@ def init_unit_worker(state: UnitState) -> None:
     _UNIT.clear()
     _UNIT["state"] = state
     _UNIT["remap"] = np.memmap(state.remap_path, dtype="<u4", mode="r") if state.families else None
-    pairs = state.families * (state.families - 1) // 2
-    if state.shared_path and pairs:
-        _UNIT["shared"] = np.memmap(state.shared_path, dtype=state.shared_dtype, mode="r+")
-        _UNIT["overlap"] = np.memmap(state.overlap_path, dtype="<u8", mode="r+")
-        _UNIT["stripes"] = (np.arange(1, LOCK_STRIPES) * pairs) // LOCK_STRIPES
 
 
 def mapped(path: str, dtype: np.dtype) -> np.ndarray:
@@ -493,15 +498,151 @@ def key_range(keys: np.ndarray, low: int, high: int) -> tuple[int, int]:
     return first, last
 
 
-def accumulate(target: np.ndarray, index: np.ndarray, values: np.ndarray) -> None:
-    """Add a batch with unique, sorted indices into a shared triangle, stripe by stripe."""
-    bounds = np.searchsorted(index, _UNIT["stripes"])
-    edges = np.concatenate(([0], bounds, [len(index)]))
-    for stripe in np.flatnonzero(edges[1:] > edges[:-1]):
-        low, high = int(edges[stripe]), int(edges[stripe + 1])
-        with _UNIT["state"].locks[stripe]:
-            # Unique indices, so read-add-write per element is exact.
-            target[index[low:high]] += values[low:high].astype(target.dtype)
+def reduce_pairs(rows: np.ndarray) -> np.ndarray:
+    """Sort `(pair index, shared proteins, shared residues)` rows and add up equal pairs."""
+    # Stable, as this sort is fastest on a few sorted runs in a row.
+    rows = np.take(rows, np.argsort(rows[:, 0], kind="stable"), axis=0)
+    heads = np.flatnonzero(np.concatenate(([True], rows[1:, 0] != rows[:-1, 0])))
+    sums = np.add.reduceat(rows, heads, axis=0)
+    sums[:, 0] = rows[heads, 0]
+    return sums
+
+
+def merged_pairs(runs: list[Path], pair_rows: int) -> Iterator[np.ndarray]:
+    """Merge sorted runs of pairs, about `pair_rows` rows in memory at a time."""
+    block = max(1, pair_rows // max(1, len(runs)))
+    done = [0] * len(runs)
+    while True:
+        heads = [
+            np.fromfile(run, "<i8", 3 * block, offset=PAIR_BYTES * at).reshape(-1, 3)
+            for run, at in zip(runs, done, strict=True)
+        ]
+        # A run that may go on past its block limits how far the others can be used.
+        last = [head[-1, 0] for head in heads if len(head) == block]
+        if last:
+            heads = [head[: np.searchsorted(head[:, 0], min(last), "right")] for head in heads]
+        done = [at + len(head) for at, head in zip(done, heads, strict=True)]
+        rows = np.concatenate(heads) if heads else np.zeros((0, 3), np.int64)
+        if not len(rows):
+            return
+        yield reduce_pairs(rows)
+
+
+def pair_runs(stripe: Path) -> list[Path]:
+    """The runs of one stripe, a stack: each is named by its place, the oldest is 0."""
+    return [stripe / str(place) for place in range(len(os.listdir(stripe)))]
+
+
+def write_run(path: Path, blocks: Iterable[np.ndarray]) -> None:
+    """Write a run, or leave no file: other workers must not read half of one."""
+    try:
+        with path.open("wb") as handle:
+            for rows in blocks:
+                handle.write(rows.data)  # not `tofile`, whose error on a full disk has no errno
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def stripe_bounds(families: int) -> list[int]:
+    """Where each stripe of the pair index begins, and the end of the last one."""
+    pairs = families * (families - 1) // 2
+    return [pairs * stripe // PAIR_STRIPES for stripe in range(PAIR_STRIPES + 1)]
+
+
+def add_to_table(table: Path, start: int, rows: np.ndarray) -> None:
+    index = rows[:, 0] - start
+    for cells, sums in zip(np.memmap(table, "<i8", "r+").reshape(2, -1), rows.T[1:], strict=True):
+        if sums.any():  # a batch has either shared proteins or shared residues
+            cells[index] += sums  # one row per pair, so the add is exact
+
+
+def push_run(stripe: Path, start: int, end: int, rows: np.ndarray, pair_rows: int) -> None:
+    """Add a sorted run to the stripe of pairs `[start, end)`, whose lock is held.
+
+    It is merged with the smaller runs: each run stays at least twice as large as all later
+    ones together, so they take at most 1.5 times the size of the distinct pairs, however
+    often a pair comes back. When the runs take a quarter of a table of all the stripe's pairs,
+    the table replaces them for good: merging large runs again and again takes far longer.
+    """
+    table = stripe / "table"
+    if table.exists():
+        add_to_table(table, start, rows)
+        return
+    runs = pair_runs(stripe)
+    runs.append(stripe / str(len(runs)))
+    write_run(runs[-1], [rows])
+    if 4 * sum(run.stat().st_size for run in runs) > TABLE_BYTES * (end - start):
+        # Written, not sparse: on a full disk, a write to a mapped hole kills the worker.
+        cells = 2 * (end - start)
+        steps = range(0, cells, pair_rows)
+        write_run(table, (np.zeros(min(pair_rows, cells - at), np.int64) for at in steps))
+        for block in merged_pairs(runs, pair_rows):
+            add_to_table(table, start, block)
+        for run in runs:
+            run.unlink()
+        return
+    first, total = len(runs) - 1, rows.nbytes
+    while first and runs[first - 1].stat().st_size < 2 * total:
+        first -= 1
+        total += runs[first].stat().st_size
+    if first == len(runs) - 1:
+        return
+    merged = stripe / "merged"
+    write_run(merged, merged_pairs(runs[first:], pair_rows))
+    for run in runs[first:]:
+        run.unlink()
+    merged.rename(runs[first])
+
+
+def stripe_pairs(stripe: Path, start: int, pair_rows: int) -> Iterator[np.ndarray]:
+    """The final sums of one stripe's pairs, in the order of the pair index."""
+    table = stripe / "table"
+    if not table.exists():
+        yield from merged_pairs(pair_runs(stripe), pair_rows)
+        return
+    shared, overlap = np.memmap(table, "<i8", "r").reshape(2, -1)
+    for at in range(0, len(shared), pair_rows):
+        present = at + np.flatnonzero(shared[at : at + pair_rows])
+        yield np.column_stack((start + present, shared[present], overlap[present]))
+
+
+def push_pairs(rows: np.ndarray) -> None:
+    """Cut sorted rows at the stripe bounds and add each piece to its stripe."""
+    state: UnitState = _UNIT["state"]
+    bounds = stripe_bounds(state.families)
+    cuts = np.searchsorted(rows[:, 0], bounds)
+    for stripe in np.flatnonzero(np.diff(cuts)).tolist():
+        piece = rows[cuts[stripe] : cuts[stripe + 1]]
+        path = Path(state.pairs_dir) / str(stripe)
+        with state.locks[stripe]:
+            push_run(path, bounds[stripe], bounds[stripe + 1], piece, state.pair_rows)
+
+
+@dataclass
+class PairBuffer:
+    """Holds a unit's small batches of pair sums, so that they reach the disk together."""
+
+    parts: list[np.ndarray] = field(default_factory=list)
+    rows: int = 0
+
+    def add(self, rows: np.ndarray) -> None:
+        limit = _UNIT["state"].pair_rows
+        if 2 * len(rows) > limit:
+            push_pairs(rows)
+            return
+        self.parts.append(rows)
+        self.rows += len(rows)
+        if self.rows > limit:
+            held = reduce_pairs(np.concatenate(self.parts))
+            self.parts, self.rows = [held], len(held)
+            if 2 * len(held) > limit:
+                self.flush()
+
+    def flush(self) -> None:
+        if self.parts:
+            push_pairs(reduce_pairs(np.concatenate(self.parts)))
+        self.parts, self.rows = [], 0
 
 
 class UnitResult(NamedTuple):
@@ -581,7 +722,7 @@ def bare_lengths(h1: np.ndarray, h2: np.ndarray, low: int, high: int) -> np.ndar
 
 
 def process_unit(bounds: tuple[int, int]) -> UnitResult:
-    """Merge one hash range's intervals and add its pair sums into the triangle."""
+    """Merge one hash range's intervals and write its pair sums to the stripes."""
     state: UnitState = _UNIT["state"]
     families = state.families
     protein, family, start, end, protein_h1 = load_unit(*bounds)
@@ -606,28 +747,28 @@ def process_unit(bounds: tuple[int, int]) -> UnitResult:
     per_protein = np.diff(np.append(protein_first, len(group_protein)))
     proteins, max_k = len(protein_first), int(per_protein.max())
 
-    pair_emissions = overlap_emissions = 0
-    if "shared" in _UNIT:
-        # Stream 1: every family pair on a protein shares it once. Families are sorted
-        # within a protein, so the pair list is the upper triangle of each protein's list.
-        rank = np.arange(len(group_family)) - np.repeat(protein_first, per_protein)
-        counts = np.repeat(per_protein, per_protein) - 1 - rank
-        pair_emissions = stream(
-            counts, lambda row, offset: (row, row + 1 + offset, None), group_family, "shared"
-        )
-        # Stream 2: overlapping intervals, swept by start within each protein. A partner
-        # of i starts no later than i ends; one family's merged intervals never overlap.
-        order = np.lexsort((start, protein))
-        s_protein, s_family = protein[order], family[order]
-        s_start, s_end = start[order], end[order]
-        reach = np.searchsorted((s_protein << 32) | s_start, (s_protein << 32) | s_end, "right")
-        counts = reach - np.arange(len(s_start)) - 1
+    buffer = PairBuffer()
+    # Stream 1: every family pair on a protein shares it once. Families are sorted
+    # within a protein, so the pair list is the upper triangle of each protein's list.
+    rank = np.arange(len(group_family)) - np.repeat(protein_first, per_protein)
+    counts = np.repeat(per_protein, per_protein) - 1 - rank
+    pair_emissions = stream(
+        counts, lambda row, offset: (row, row + 1 + offset, None), group_family, buffer
+    )
+    # Stream 2: overlapping intervals, swept by start within each protein. A partner
+    # of i starts no later than i ends; one family's merged intervals never overlap.
+    order = np.lexsort((start, protein))
+    s_protein, s_family = protein[order], family[order]
+    s_start, s_end = start[order], end[order]
+    reach = np.searchsorted((s_protein << 32) | s_start, (s_protein << 32) | s_end, "right")
+    counts = reach - np.arange(len(s_start)) - 1
 
-        def partners(row: np.ndarray, offset: np.ndarray) -> tuple[np.ndarray, ...]:
-            other = row + 1 + offset
-            return row, other, np.minimum(s_end[row], s_end[other]) - s_start[other] + 1
+    def partners(row: np.ndarray, offset: np.ndarray) -> tuple[np.ndarray, ...]:
+        other = row + 1 + offset
+        return row, other, np.minimum(s_end[row], s_end[other]) - s_start[other] + 1
 
-        overlap_emissions = stream(counts, partners, s_family, "overlap")
+    overlap_emissions = stream(counts, partners, s_family, buffer)
+    buffer.flush()
     return UnitResult(
         proteins_per_family,
         residues_per_family,
@@ -639,8 +780,11 @@ def process_unit(bounds: tuple[int, int]) -> UnitResult:
     )
 
 
-def stream(counts: np.ndarray, expand: Any, family: np.ndarray, target: str) -> int:
-    """Emit a virtual array of pairs in bounded batches and add them into `target`."""
+def stream(counts: np.ndarray, expand: Any, family: np.ndarray, buffer: PairBuffer) -> int:
+    """Emit a virtual array of pairs in bounded batches and add their sums to `buffer`.
+
+    Pairs without values count shared proteins; with values, those are shared residues.
+    """
     state: UnitState = _UNIT["state"]
     cumulative = np.cumsum(counts)
     total = int(cumulative[-1]) if len(cumulative) else 0
@@ -649,14 +793,20 @@ def stream(counts: np.ndarray, expand: Any, family: np.ndarray, target: str) -> 
         first, second, values = expand(row, offset)
         a, b = family[first], family[second]
         index = pair_index(np.minimum(a, b), np.maximum(a, b), state.families)
-        order = np.argsort(index, kind="stable")
-        index = index[order]
-        heads = np.flatnonzero(np.concatenate(([True], index[1:] != index[:-1])))
+        # Equal pairs are only added up, so their order does not matter.
         if values is None:
-            sums = np.diff(np.append(heads, len(index)))
+            index.sort()
         else:
-            sums = np.add.reduceat(values[order], heads)
-        accumulate(_UNIT[target], index[heads].astype(np.int64), sums)
+            order = np.argsort(index)
+            index, values = index[order], values[order]
+        heads = np.flatnonzero(np.concatenate(([True], index[1:] != index[:-1])))
+        rows = np.zeros((len(heads), 3), np.int64)
+        rows[:, 0] = index[heads]
+        if values is None:
+            rows[:, 1] = np.diff(np.append(heads, len(index)))
+        else:
+            rows[:, 2] = np.add.reduceat(values, heads)
+        buffer.add(rows)
     return total
 
 
@@ -753,7 +903,8 @@ def build_clans(
             node = parent[node]
         return node
 
-    for a, b in zip(first.tolist(), second.tolist(), strict=True):
+    # Views, as lists of Python ints would take 80 bytes an edge.
+    for a, b in zip(memoryview(first), memoryview(second), strict=True):
         ra, rb = root(a), root(b)
         if ra != rb:
             parent[max(ra, rb)] = min(ra, rb)
@@ -761,8 +912,10 @@ def build_clans(
     # `second`. Views of the arrays keep millions of edges out of Python lists.
     outgoing = memoryview(weight)
     incoming = memoryview(weight[np.argsort(second, kind="stable")])
-    out_at = [0, *np.cumsum(np.bincount(first, minlength=families)).tolist()]
-    in_at = [0, *np.cumsum(np.bincount(second, minlength=families)).tolist()]
+    out_count = np.bincount(first, minlength=families)
+    in_count = np.bincount(second, minlength=families)
+    out_at = [0, *np.cumsum(out_count).tolist()]
+    in_at = [0, *np.cumsum(in_count).tolist()]
 
     def degree(node: int) -> float:
         # fsum ignores the order of adding, so equal sets of weights tie.
@@ -770,7 +923,7 @@ def build_clans(
         return math.fsum(chain(out_edges, incoming[in_at[node] : in_at[node + 1]]))
 
     members: dict[int, list[int]] = {}
-    for node in sorted(set(first.tolist()) | set(second.tolist())):
+    for node in np.flatnonzero(out_count + in_count).tolist():
         members.setdefault(root(node), []).append(node)
     clans = []
     for nodes in members.values():
@@ -998,27 +1151,9 @@ def run_phases(
 
     count = len(families)
     pairs = count * (count - 1) // 2
-    shared_dtype = "<u4" if totals.rows < 2**32 else "<u8"
-    shared_path = overlap_path = None
-    if pairs:
-        triangle_bytes = pairs * (np.dtype(shared_dtype).itemsize + 8)
-        # Compared with what is still to be written, not the total: the runs already exist.
-        free = shutil.disk_usage(scratch).free
-        logger.info("triangle pairs=%d bytes=%d scratch_free=%d", pairs, triangle_bytes, free)
-        reserve = getattr(os, "posix_fallocate", None)
-        if reserve is None and free < triangle_bytes:
-            raise ResourceError(f"scratch: {free} bytes free, triangle needs {triangle_bytes}")
-        shared_path, overlap_path = str(scratch / "shared.bin"), str(scratch / "overlap.bin")
-        for path, dtype in ((shared_path, shared_dtype), (overlap_path, "<u8")):
-            size = pairs * np.dtype(dtype).itemsize
-            with open(path, "wb") as handle:
-                # A sparse file gets blocks only as workers write through the map, and a full
-                # disk then kills them with SIGBUS. Reserving fails here with ENOSPC instead.
-                if reserve:
-                    reserve(handle.fileno(), 0, size)
-                else:
-                    # shortcut: sparse where posix_fallocate is missing (macOS); checked above.
-                    handle.truncate(size)
+    pairs_dir = scratch / "pairs"
+    for stripe in range(PAIR_STRIPES):
+        (pairs_dir / str(stripe)).mkdir(parents=True)
 
     units = plan_units(
         totals.member_runs,
@@ -1035,25 +1170,24 @@ def run_phases(
     )
     context = multiprocessing.get_context("forkserver")
     locks = (
-        [context.Lock() for _ in range(LOCK_STRIPES)]
+        [context.Lock() for _ in range(PAIR_STRIPES)]
         if options.cpus > 1
-        else [contextlib.nullcontext() for _ in range(LOCK_STRIPES)]
+        else [contextlib.nullcontext() for _ in range(PAIR_STRIPES)]
     )
     state = UnitState(
         totals.member_runs,
         totals.length_runs,
         str(remap_path),
         count,
-        shared_path,
-        shared_dtype,
-        overlap_path,
+        str(pairs_dir),
         sizes.emission_batch,
+        sizes.pair_rows,
         locks,
     )
     proteins_per_family = np.zeros(count, np.int64)
     residues_per_family = np.zeros(count, np.int64)
     keys_per_family = np.zeros(count, np.uint64)
-    proteins = pair_emissions = overlap_emissions = max_k = 0
+    proteins = pair_emissions = overlap_emissions = max_k = units_done = 0
     try:
         with worker_pool(options.cpus, init_unit_worker, (state,)) as imap:
             for result in imap(process_unit, units):
@@ -1064,22 +1198,33 @@ def run_phases(
                 pair_emissions += result.pair_emissions
                 overlap_emissions += result.overlap_emissions
                 max_k = max(max_k, result.max_families_per_protein)
+                units_done += 1
     except MissingLengths as missing:
         name = find_missing_name(options.members, set(missing.keys))
         raise InputError(
             f"whole-protein members have no record in the FASTA ({missing.count} rows in "
             f"one hash range), for example {name!r}"
         ) from None
+    except OSError as error:
+        if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+            raise
+        raise ResourceError(
+            f"no space left in {scratch}: the pairs of families hold {pair_bytes(pairs_dir)} "
+            f"bytes, with {len(units) - units_done} of {len(units)} units to go. They "
+            f"need about {PAIR_BYTES * 3 // 2} bytes per pair that shares a protein if few do, "
+            f"and at most about {TABLE_BYTES * pairs} bytes"  # see `push_run`
+        ) from error
     finally:
         _UNIT.clear()
     logger.info(
         "pairs units=%d proteins=%d pair_emissions=%d overlap_emissions=%d "
-        "max_families_per_protein=%d elapsed=%.1fs",
+        "max_families_per_protein=%d pair_bytes=%d elapsed=%.1fs",
         len(units),
         proteins,
         pair_emissions,
         overlap_emissions,
         max_k,
+        pair_bytes(pairs_dir),
         time.monotonic() - started,
     )
     # I(A, B) <= min |R|, so this bounds every residue sum and threshold cross-product. It
@@ -1090,8 +1235,8 @@ def run_phases(
         "proteins_per_family": proteins_per_family,
         "residues_per_family": residues_per_family,
         "keys_per_family": keys_per_family,
-        "shared": np.memmap(shared_path, dtype=shared_dtype, mode="r") if pairs else None,
-        "overlap": np.memmap(overlap_path, dtype="<u8", mode="r") if pairs else None,
+        "stripes": [pairs_dir / str(stripe) for stripe in range(PAIR_STRIPES)],
+        "pair_rows": sizes.pair_rows,
         "counts": {
             "member_rows": totals.rows,
             "whole_protein_member_rows": totals.bare_rows,
@@ -1101,6 +1246,10 @@ def run_phases(
             "max_families_per_protein": max_k,
         },
     }
+
+
+def pair_bytes(pairs_dir: Path) -> int:
+    return sum(path.stat().st_size for path in pairs_dir.glob("*/*"))
 
 
 def check_exact_bound(name: str, bound: int) -> None:
@@ -1119,36 +1268,26 @@ def exact_at_least(
 def write_outputs(
     options: argparse.Namespace, paths: dict[str, Path], data: dict[str, Any]
 ) -> dict[str, Any]:
-    """Phase C: scan the triangle, write edges and clans. Returns the summary payload."""
+    """Phase C: scan the pairs, write edges and clans. Returns the summary payload."""
     names = data["families"]
     count = len(names)
     n, residues = data["proteins_per_family"], data["residues_per_family"]
     keys = [f"{key:016x}" for key in data["keys_per_family"].tolist()]
-    shared, overlap = data["shared"], data["overlap"]
     rows = np.arange(count + 1, dtype=np.int64)
     row_start = pair_index(rows, rows + 1, count)  # where each family's row of pairs begins
     clan_first: list[np.ndarray] = []
     clan_second: list[np.ndarray] = []
     clan_weight: list[np.ndarray] = []
     sharing = edges = near_redundant = 0
-    block = 1 << 22
     with paths["edges"].open("w", encoding="utf-8") as handle:
         handle.write(EDGES_HEADER)
-        a0 = 0
-        while shared is not None and a0 < count - 1:
-            a1 = a0 + 1
-            while a1 < count - 1 and row_start[a1 + 1] - row_start[a0] <= block:
-                a1 += 1
-            low, high = int(row_start[a0]), int(row_start[a1])
-            present = np.flatnonzero(np.asarray(shared[low:high]))
-            a0 = a1
-            if not len(present):
-                continue
-            index = present + low
+        # Stripes are ranges of the pair index, so their pairs follow in output order.
+        for index, s, i in chain.from_iterable(
+            (rows.T for rows in stripe_pairs(path, start, data["pair_rows"]))
+            for path, start in zip(data["stripes"], stripe_bounds(count), strict=False)
+        ):
             a = np.searchsorted(row_start, index, side="right") - 1
             b = index - row_start[a] + a + 1
-            s = np.asarray(shared[index]).astype(np.int64)
-            i = np.asarray(overlap[index]).astype(np.int64)
             union = residues[a] + residues[b] - i
             smaller = np.minimum(residues[a], residues[b])
             protein_union = n[a] + n[b] - s

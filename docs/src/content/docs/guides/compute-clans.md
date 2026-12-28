@@ -121,18 +121,20 @@ overlapping region pairs. It is not the number of family pairs. The figures belo
 example input of 2.37 billion member rows in 34,419 families, with about 60 billion family
 pairs over its proteins.
 
-- **Memory** is one dense array of per-pair sums, 12 bytes per family pair (about 6 MB at
-  1,000 families, 7.1 GB at 34,419), plus `--worker_memory_mb` per worker. The array is a
-  memory-mapped file in scratch, not shared memory, so it works in containers with a small
-  `/dev/shm`.
-- **Scratch disk** is 28 bytes per member row, plus the pair array, plus 24 bytes per FASTA
-  record when `--fasta_file` is given, plus about 10% headroom. That comes to about
-  81 GB for the example input. Point `--tmp_dir` at a disk with that much room. The pair array
-  is reserved before the pair phase, so a disk without room for it fails at once (exit
-  `1`). The run creates its own directory inside it and removes only that directory,
-  whether it succeeds or fails.
+- **Memory** is `--worker_memory_mb` per worker, plus about 70 bytes per clan edge in the main
+  process while it builds the clans.
+- **Scratch disk** is 28 bytes per member row, plus the pairs of families that share a protein,
+  plus 24 bytes per FASTA record when `--fasta_file` is given, plus about 10% headroom. A pair
+  takes up to 36 bytes. Where more than about a tenth of the pairs share a protein, the run keeps
+  a table of all pairs instead, at 16 bytes a pair, so the pairs never need much more than
+  8 × families² bytes: 3.2 GB at 20,000 families, and far less when few families share proteins.
+  For the example input all of this comes to at most about 84 GB. Point `--tmp_dir` at a disk with that much room.
+  How many pairs share a protein is not known beforehand, so a disk that is too small can fail
+  the run in the middle of the pair phase (exit `1`). The message names the scratch directory
+  and the space that the pairs need. The run creates its own directory inside `--tmp_dir` and
+  removes only that directory, whether it succeeds or fails.
 - **Time**: on one core, parsing runs at about 0.5 million rows a second and the pair phase
-  at about 13 million pair emissions a second. The example input extrapolates to about four
+  at about 8 million pair emissions a second. The example input extrapolates to about five
   CPU-hours.
 
 No protein is skipped, however many families it carries. The one input the budget cannot

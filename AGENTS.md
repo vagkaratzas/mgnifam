@@ -373,9 +373,14 @@ pipeline, only a few small helpers (such as `write_stats`), which they import.
   signal (OOM, SIGBUS) loses its task in a `Pool` and the parent waits forever; the executor
   raises `BrokenProcessPool`, which exits 1. Guard:
   `test_a_killed_worker_fails_the_run_instead_of_hanging`.
-- **The pair triangle is reserved with `posix_fallocate` before Phase B.** A sparse file gets
-  its blocks only as workers write through the map, so a full disk would kill them with
-  SIGBUS instead of raising. Guard: `test_a_full_scratch_disk_fails_before_the_pair_phase`.
+- **Pair sums live in 64 stripes of the pair index, each a stack of sorted runs or one table.**
+  A run stays at least twice as large as all later ones together, which bounds the disk by the
+  distinct pairs. A stripe changes to a table when its runs reach a quarter of one, as merging
+  large runs again and again is slow. The table is written with
+  zeros first, never left sparse: a full disk would kill a worker with SIGBUS at a mapped hole.
+  `write_run` removes a file it could not finish, so other workers never read half of one.
+  Guards: `test_scratch_follows_the_pairs_that_share_a_protein`,
+  `test_a_full_scratch_disk_is_named_with_the_space_needed`.
 - **Run keys are searched with `bisect`, not `np.searchsorted`.** `run["h1"]` is a strided
   view of a memmap, which `searchsorted` copies whole on every call.
 - **Runs are mapped per lookup, never cached.** Each `np.memmap` holds a file descriptor,

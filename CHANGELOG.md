@@ -41,6 +41,13 @@ resolution may change results.
   `residues_2`, `key_1` and `key_2`. They hold the exact residue counts, and a key per family
   made from its regions alone. The first six columns are unchanged. A script that expects
   exactly six columns must be adapted ([#29](https://github.com/vagkaratzas/mgnifam/issues/29)).
+- **`compute_clans` stores only the pairs of families that share a protein.** It used to reserve
+  12 bytes of scratch disk for every possible pair: 2.4 GB at 20,000 families, now a few MB when
+  few of them share proteins. When more than about a tenth of the pairs share a protein, it
+  needs up to 1.4 times the space for pairs, and the pair phase can take twice as long. A full scratch disk is now found during the
+  pair phase instead of before it, and the message names the folder and the space needed. Clans
+  with millions of edges take less memory. The results do not change
+  ([#48](https://github.com/vagkaratzas/mgnifam/issues/48)).
 
 ## [5.0.0] - 2026/12/22
 
